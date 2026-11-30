@@ -1,0 +1,104 @@
+/* Workout sheet direction: quiet surfaces, blue current entry, tabular comparison.
+   Unslop by Damir Sokolovsky, https://github.com/heydamir/unslop, CC BY 4.0. */
+:root { --background: #f6f7f9; --line: #e0e3e8; --soft: #f1f3f6; }
+h1 { font-weight: 500; }
+h2, h3 { font-weight: 500; }
+.logbook-page { max-width: 1040px; }
+.difficulty-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; background: #e9ecf1; border-radius: 10px; margin: 0 0 24px; max-width: 480px; }
+.difficulty-button { min-height: 44px; background: transparent; border-radius: 6px; color: var(--muted); font-size: 16px; }
+.difficulty-button.selected { background: var(--surface); color: var(--accent-dark); box-shadow: 0 1px 3px #17263c10; }
+.start-workout { padding: 20px; margin-bottom: 24px; }
+.start-heading { display: flex; gap: 16px; align-items: start; justify-content: space-between; }
+.start-heading h2 { font-size: 22px; }
+.start-heading p { font-size: 14px; margin-top: 8px; }
+.start-heading .text-button { padding: 0; min-height: 44px; }
+.start-workout > .primary { margin-top: 24px; width: 100%; }
+.template-note { color: var(--muted); font-size: 14px; margin-top: 16px; line-height: 1.5; }
+.program-preview { border-top: 1px solid var(--line); }
+.preview-exercise { display: flex; gap: 16px; align-items: baseline; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.preview-exercise h3 { font-size: 16px; }
+.preview-exercise p { font-size: 14px; margin-top: 4px; }
+.row-index { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.preview-exercise > .row-index { min-width: 20px; }
+.workout-progress { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; margin-top: -12px; margin-bottom: 16px; }
+.workout-progress .text-button { font-size: 14px; flex: none; }
+.workout-help { color: var(--muted); font-size: 14px; margin-bottom: 24px; line-height: 1.5; max-width: 620px; }
+.workout-sheets { display: flex; flex-direction: column; gap: 24px; }
+.workout-sheet { padding: 16px; min-width: 0; }
+.sheet-heading { display: flex; align-items: baseline; gap: 12px; margin-bottom: 20px; }
+.sheet-heading > div { min-width: 0; }
+.sheet-heading h2 { font-size: 18px; overflow-wrap: anywhere; }
+.sheet-heading .exercise-index { font-size: 16px; min-width: 20px; }
+.weight-caption { color: var(--muted); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+.comparison-heading, .comparison-row { display: grid; grid-template-columns: 16px minmax(0, .95fr) minmax(0, 1.5fr); gap: 8px; }
+.comparison-heading { align-items: start; color: var(--muted); font-size: 13px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.comparison-heading > div { display: flex; flex-direction: column; gap: 4px; }
+.comparison-heading small { font-size: 12px; line-height: 1.4; }
+.current-heading { color: var(--accent-dark); }
+.comparison-row { align-items: center; border-bottom: 1px solid var(--line); padding: 12px 0; }
+.comparison-row.recorded .row-index { color: var(--accent-dark); font-weight: 600; }
+.previous-result { display: flex; flex-direction: column; gap: 4px; font-size: 14px; overflow-wrap: anywhere; }
+.previous-result small { font-size: 12px; color: var(--muted); }
+.current-result { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+.current-result .field { gap: 4px; font-size: 13px; }
+.current-result input { min-height: 48px; background: #fcfdff; border-color: #a9b9e4; font-size: 18px; }
+.comparison-row.recorded input { background: #f3f6ff; }
+.current-result .field-error { font-size: 12px; grid-column: 1 / -1; }
+.extra-prior { font-size: 13px; padding: 12px 0; }
+.sheet-footnote { color: var(--muted); font-size: 13px; margin-top: 12px; }
+.sheet-actions { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: start; margin-top: 8px; }
+.sheet-actions > .text-button { font-size: 14px; }
+.workout-note { color: var(--muted); font-size: 13px; }
+.workout-note summary { padding: 12px 0; min-height: 44px; }
+.workout-note > p { padding-bottom: 16px; }
+.rpe-editor { max-width: 100%; }
+.rpe-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+.rpe-row .number-field { width: 88px; }
+.rpe-row .field { font-size: 13px; }
+.finish-workout { padding: 24px 0 8px; }
+.finish-workout .primary { width: 100%; min-height: 52px; }
+.finish-workout p { text-align: center; font-size: 13px; margin-top: 12px; }
+.program-intro { margin-bottom: 20px; }
+.program-intro p { margin-top: 8px; font-size: 14px; }
+.program-list { display: flex; flex-direction: column; gap: 16px; margin-bottom: 20px; }
+.program-exercise { padding: 16px; min-width: 0; }
+.program-exercise-title { display: flex; gap: 12px; align-items: baseline; }
+.program-exercise-title > div { min-width: 0; }
+.program-exercise h3 { font-size: 18px; overflow-wrap: anywhere; }
+.program-exercise-title .exercise-index { min-width: 20px; font-size: 16px; }
+.program-exercise p { font-size: 14px; }
+.program-target-summary { margin-top: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.program-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.program-actions .button { margin-right: auto; font-size: 14px; }
+.program-actions .text-button { font-size: 14px; }
+.program-actions .icon-button { border: 1px solid var(--line); border-radius: 8px; }
+.program-dialog { display: flex; flex-direction: column; gap: 16px; }
+.program-dialog > p { font-size: 14px; }
+.target-rows { display: flex; flex-direction: column; gap: 12px; }
+.target-row { display: grid; grid-template-columns: 16px repeat(3, minmax(0, 1fr)) 32px; gap: 8px; align-items: center; }
+.target-row .field { font-size: 12px; gap: 4px; }
+.target-row input { padding: 8px 2px; text-align: center; }
+.target-row .icon-button { width: 32px; min-width: 32px; }
+.archive-link { margin-top: -12px; margin-bottom: 20px; }
+.history-explainer { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+.logbook-history { padding: 8px 16px; margin-bottom: 16px; }
+.logbook-history summary { display: flex; flex-direction: column; gap: 4px; }
+.logbook-history summary > span { font-size: 16px; }
+.logbook-history summary small { font-size: 13px; overflow-wrap: anywhere; }
+.logbook-history-exercise { padding: 16px 0; border-top: 1px solid var(--line); }
+.logbook-history-exercise h3 { font-size: 16px; overflow-wrap: anywhere; }
+.logbook-history-exercise .method-note { font-size: 13px; margin-top: 8px; }
+.logbook-history-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; font-size: 14px; padding: 8px 0; border-bottom: 1px solid var(--soft); }
+.logbook-history-row > span:nth-child(2) { text-align: right; }
+.logbook-history-row small { grid-column: 1 / -1; text-align: right; }
+.archive-navigation { margin-bottom: 16px; }
+@media (min-width: 640px) {
+  .workout-sheet { padding: 24px; }
+  .comparison-heading, .comparison-row { grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .current-result { gap: 16px; }
+  .start-workout > .primary { width: auto; min-width: 240px; }
+}
+@media (min-width: 1040px) {
+  .logbook-page { max-width: 920px; }
+  .workout-sheets { max-width: 760px; }
+}
