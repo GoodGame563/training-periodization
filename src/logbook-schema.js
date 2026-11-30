@@ -51,7 +51,7 @@ export function validateLogbook(book, ids = new Set(), legacyExerciseIds = null)
     }
     if (!draft && !value.exercises.length) fail('пустая завершённая тренировка.');
   };
-  shape(book, ['version', 'templates', 'links', 'records', 'draft']);
+  shape(book, ['version', 'templates', 'links', 'records', 'draft'], ['identities']);
   if (book.version !== 1) fail('неизвестная версия расширения.');
   list(book.templates, LOGBOOK_LIMITS.templates); const loads = new Set();
   for (const template of book.templates) {
@@ -70,6 +70,13 @@ export function validateLogbook(book, ids = new Set(), legacyExerciseIds = null)
     shape(link, ['legacyExerciseId', 'exerciseId']); reference(link.legacyExerciseId); reference(link.exerciseId);
     if (linked.has(link.legacyExerciseId)) fail('повторная связь архива.'); linked.add(link.legacyExerciseId);
     if (legacyExerciseIds && !legacyExerciseIds.has(link.legacyExerciseId)) fail('связь с отсутствующим архивным упражнением.');
+  }
+  if (Object.hasOwn(book, 'identities')) {
+    list(book.identities, LOGBOOK_LIMITS.links); const sources = new Set();
+    for (const identity of book.identities) {
+      shape(identity, ['sourceExerciseId', 'exerciseId']); reference(identity.sourceExerciseId); reference(identity.exerciseId);
+      if (sources.has(identity.sourceExerciseId)) fail('повторная связь импортированного упражнения.'); sources.add(identity.sourceExerciseId);
+    }
   }
   list(book.records, LOGBOOK_LIMITS.records); book.records.forEach(record => workout(record, false));
   if (book.draft !== null) workout(book.draft, true);

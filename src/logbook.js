@@ -132,9 +132,9 @@ export function mergeLogbookDiary(current, imported) {
   const currentBook = readLogbook(current);
   if (!current.logbook && !imported.logbook) {
     const content = book => book.templates.map(t => ({ load: t.load, name: t.name, notes: t.notes ?? null, exercises: t.exercises.map(e => ({ name: e.name, groups: e.groups, weightMode: e.weightMode, notes: e.notes ?? null, targets: e.targets.map(p => ({ reps: p.reps, repsMax: p.repsMax ?? null, kg: p.kg })) })) }));
-    // Avoid inflating equivalent legacy imports, but do not let a new archive
-    // silently select a different program on the next derivation.
-    if (JSON.stringify(content(currentBook)) === JSON.stringify(content(readLogbook(result)))) return result;
+    // Equivalent unrelated archives need no overlay. Matchable source IDs must
+    // be remembered on import so a later local rename cannot lose their link.
+    if (!matchLinks(imported, currentBook.templates).length && JSON.stringify(content(currentBook)) === JSON.stringify(content(readLogbook(result)))) return result;
   }
   const book = clone(currentBook);
   const incoming = imported.logbook;
@@ -145,12 +145,25 @@ export function mergeLogbookDiary(current, imported) {
   if (incoming) {
     if (book.draft && incoming.draft) throw new Error('В обоих дневниках есть незавершённая тренировка. Завершите одну или используйте полную замену.');
     const keys = new Map();
+    const identities = new Map((book.identities ?? []).map(link => [link.sourceExerciseId, link.exerciseId]));
     const known = new Set([
       ...book.templates.flatMap(t => t.exercises.map(e => e.id)),
       ...book.records.flatMap(r => r.exercises.map(e => e.exerciseId)),
       ...(book.draft?.exercises.map(e => e.exerciseId) ?? []),
-      ...book.links.map(link => link.exerciseId)
+      ...book.links.map(link => link.exerciseId),
+      ...identities.values()
     ]);
+    const resolve = id => identities.get(id) ?? (known.has(id) ? id : null);
+    // Exported source aliases also identify a program imported through a third
+    // device. Reconcile them before names can select another local identity.
+    for (const identity of incoming.identities ?? []) {
+      const local = resolve(identity.sourceExerciseId);
+      if (local) {
+        const previous = keys.get(identity.exerciseId);
+        if (previous && previous !== local) throw new Error('Неоднозначная связь импортированных упражнений. Прежний дневник сохранён.');
+        keys.set(identity.exerciseId, local);
+      }
+    }
     for (const template of incoming.templates) {
       const target = book.templates.find(t => t.load === template.load);
       const originals = [...target.exercises];
@@ -158,16 +171,15 @@ export function mergeLogbookDiary(current, imported) {
       const occurrences = new Map();
       for (const exercise of template.exercises) {
         const name = canonical(exercise.name); occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
-        // Reserve exact identities before any name fallback can claim them.
-        if (originals.some(e => e.id === exercise.id)) { keys.set(exercise.id, exercise.id); reserved.add(exercise.id); }
+        const local = keys.get(exercise.id) ?? resolve(exercise.id);
+        // Reserve established identities before any name fallback can claim them.
+        if (local) { keys.set(exercise.id, local); reserved.add(local); }
       }
       for (const exercise of template.exercises) {
-        if (keys.has(exercise.id)) continue;
-        if (known.has(exercise.id)) {
-          // This key may survive only in history after program deletion.
-          keys.set(exercise.id, exercise.id);
-          target.exercises.push({ ...clone(exercise), id: exercise.id });
-          reserved.add(exercise.id);
+        const established = keys.get(exercise.id);
+        if (established) {
+          // A remembered key may survive only in history after deletion.
+          if (!target.exercises.some(e => e.id === established)) target.exercises.push({ ...clone(exercise), id: established });
           continue;
         }
         const names = originals.filter(e => canonical(e.name) === canonical(exercise.name));
@@ -176,7 +188,16 @@ export function mergeLogbookDiary(current, imported) {
         else { const added = { ...clone(exercise), id: uid() }; target.exercises.push(added); keys.set(exercise.id, added.id); }
       }
     }
-    const key = id => { if (!keys.has(id)) keys.set(id, known.has(id) ? id : uid()); return keys.get(id); };
+    const key = id => { if (!keys.has(id)) keys.set(id, resolve(id) ?? uid()); return keys.get(id); };
+    const remember = (source, local) => {
+      const previous = identities.get(source);
+      if (previous && previous !== local) throw new Error('Неоднозначная связь импортированных упражнений. Прежний дневник сохранён.');
+      if (source !== local) identities.set(source, local);
+    };
+    // Record source IDs even when their first import matched a different local
+    // ID by name. Future imports must survive either device renaming the item.
+    for (const [source, local] of keys) remember(source, local);
+    for (const identity of incoming.identities ?? []) remember(identity.sourceExerciseId, key(identity.exerciseId));
     for (const link of incoming.links) book.links.push({ legacyExerciseId: legacyIds.get(link.legacyExerciseId), exerciseId: key(link.exerciseId) });
     const remap = record => {
       const copy = clone(record); copy.id = uid();
@@ -185,14 +206,22 @@ export function mergeLogbookDiary(current, imported) {
     };
     book.records.push(...incoming.records.map(remap));
     if (incoming.draft) book.draft = remap(incoming.draft);
+    // Historical-only exercise keys are discovered while remapping records.
+    for (const [source, local] of keys) remember(source, local);
+    if (identities.size) book.identities = [...identities].map(([sourceExerciseId, exerciseId]) => ({ sourceExerciseId, exerciseId }));
   } else {
-    const known = new Map(book.links.map(link => [link.legacyExerciseId, link.exerciseId]));
+    const identities = new Map((book.identities ?? []).map(link => [link.sourceExerciseId, link.exerciseId]));
+    const known = new Map([...book.links.map(link => [link.legacyExerciseId, link.exerciseId]), ...identities]);
     const matched = new Map(matchLinks(addedDocument, book.templates).map(link => [link.legacyExerciseId, link.exerciseId]));
     for (const source of sourceExercises) {
       const addedId = legacyIds.get(source.id);
       const exerciseId = known.get(source.id) ?? matched.get(addedId);
-      if (exerciseId) book.links.push({ legacyExerciseId: addedId, exerciseId });
+      if (exerciseId) {
+        book.links.push({ legacyExerciseId: addedId, exerciseId });
+        if (source.id !== exerciseId) identities.set(source.id, exerciseId);
+      }
     }
+    if (identities.size) book.identities = [...identities].map(([sourceExerciseId, exerciseId]) => ({ sourceExerciseId, exerciseId }));
   }
   result.logbook = book;
   return editDocument(result, () => {});

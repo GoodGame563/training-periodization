@@ -238,3 +238,86 @@ test('L5: adding an unrelated legacy plan preserves the active derived program a
   assert.throws(() => prepareImportCandidate(full, incoming), /5 242 880/);
   assert.equal(serializeDocument(full), fullBefore);
 });
+
+
+test('L3/L5: repeat cross-device imports retain source identity after local rename, including initial name-match', () => {
+  for (const preexisting of [false, true]) {
+    let incoming = addProgramExercise(createPersonalProgram(), 'light', 'Кольца');
+    const sourceId = incoming.logbook.templates[0].exercises.find(e => e.name === 'Кольца').id;
+    const perform = (doc, kg, time) => {
+      doc = startWorkout(doc, 'light', time);
+      const exercise = doc.logbook.draft.exercises.find(e => e.exerciseId === sourceId);
+      doc = updateDraftSet(doc, exercise.id, exercise.sets[0].id, { reps: 10, kg });
+      return finishWorkout(doc, time);
+    };
+    incoming = perform(incoming, 10, T1);
+    let local = preexisting ? addProgramExercise(createPersonalProgram(), 'light', 'Кольца') : createPersonalProgram();
+    const existingId = preexisting ? local.logbook.templates[0].exercises.find(e => e.name === 'Кольца').id : null;
+    local = mergeLogbookDiary(local, incoming);
+    const localId = local.logbook.templates[0].exercises.find(e => e.name === 'Кольца').id;
+    assert.notEqual(localId, sourceId);
+    if (preexisting) assert.equal(localId, existingId);
+    assert.equal(local.logbook.identities.find(link => link.sourceExerciseId === sourceId).exerciseId, localId);
+    local = editLogbook(local, book => { book.templates[0].exercises.find(e => e.id === localId).name = 'Мои кольца'; });
+    local = prepareImport(serializeDocument(local));
+    incoming = perform(incoming, 20, T2);
+    const merged = mergeLogbookDiary(local, incoming);
+    assert.equal(merged.logbook.templates[0].exercises.filter(e => ['Кольца', 'Мои кольца'].includes(e.name)).length, 1);
+    assert.equal(merged.logbook.templates[0].exercises.find(e => e.id === localId).name, 'Мои кольца');
+    assert.equal(previousExercise(merged, 'light', localId).sets[0].actual.kg, 20);
+    assert.deepEqual(merged.logbook.records.slice(0, local.logbook.records.length), local.logbook.records);
+    assert.deepEqual(prepareImport(serializeDocument(merged)), merged);
+  }
+});
+
+test('L5: source aliases travel through a third device and remain strict optional metadata', () => {
+  let a = record(tiny(), 'light', 10, 10, T1);
+  const sourceId = a.logbook.templates[0].exercises[0].id;
+  let b = mergeLogbookDiary(tiny(), a);
+  let c = mergeLogbookDiary(tiny(), b);
+  const cId = c.logbook.templates[0].exercises[0].id;
+  c = editLogbook(c, book => { book.templates[0].exercises[0].name = 'Название третьего устройства'; });
+  a = record(a, 'light', 12, 20, T2);
+  c = mergeLogbookDiary(c, a);
+  assert.equal(c.logbook.templates[0].exercises.length, 1);
+  assert.equal(previousExercise(c, 'light', cId).sets[0].actual.kg, 20);
+  // Returning B's exported mapping to the originating device resolves B's key
+  // back to A's existing key, instead of creating a second template item.
+  const returned = mergeLogbookDiary(a, b);
+  assert.equal(returned.logbook.templates[0].exercises.length, 1);
+  assert.equal(returned.logbook.templates[0].exercises[0].id, sourceId);
+  for (const mutate of [
+    d => { d.logbook.identities[0].sourceExerciseId = ''; },
+    d => { d.logbook.identities.push({ ...d.logbook.identities[0] }); },
+    d => { d.logbook.identities[0].extra = true; }
+  ]) { const bad = structuredClone(c); mutate(bad); assert.throws(() => prepareImport(JSON.stringify(bad))); }
+  const legacyOverlay = tiny();
+  assert.equal(Object.hasOwn(legacyOverlay.logbook, 'identities'), false);
+  assert.deepEqual(prepareImport(serializeDocument(legacyOverlay)), legacyOverlay);
+});
+
+
+test('L3/L5: independent legacy v1 source identities survive rename and repeated imports on both overlay states', () => {
+  for (const materialized of [false, true]) {
+    let source = createPersonalProgram();
+    source.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].actual = { reps: 10, kg: 10, rpe: null };
+    let local = createPersonalProgram();
+    if (materialized) local = editLogbook(local, () => {});
+    local = mergeLogbookDiary(local, source);
+    const id = local.logbook.templates[0].exercises[0].id;
+    const sourceId = source.cycles[0].weeks[0].sessions[0].exercises[0].id;
+    assert.equal(local.logbook.identities.find(link => link.sourceExerciseId === sourceId).exerciseId, id);
+    local = editLogbook(local, book => { book.templates[0].exercises[0].name = 'Переименовано на другом устройстве'; });
+    source.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].actual.kg = 20;
+    const merged = mergeLogbookDiary(prepareImport(serializeDocument(local)), source);
+    assert.equal(merged.logbook.templates[0].exercises.length, 11);
+    assert.equal(merged.logbook.templates[0].exercises[0].id, id);
+    assert.equal(previousExercise(merged, 'light', id).sets[0].actual.kg, 20);
+    // Exporting the bridge to another device also keeps the original v1 IDs.
+    let third = mergeLogbookDiary(createPersonalProgram(), local);
+    const thirdId = third.logbook.templates[0].exercises.find(e => e.name === 'Переименовано на другом устройстве').id;
+    third = editLogbook(third, book => { book.templates[0].exercises.find(e => e.id === thirdId).name = 'Третье имя'; });
+    third = mergeLogbookDiary(third, source);
+    assert.equal(previousExercise(third, 'light', thirdId).sets[0].actual.kg, 20);
+  }
+});
