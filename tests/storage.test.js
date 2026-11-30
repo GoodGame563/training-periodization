@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemo, context, editDocument, createCycle, createWeek, createExercise, createSet, uid } from '../src/domain.js';
-import { STORAGE_KEY, MAX_FILE_BYTES, loadDocument, saveDocument, serializeDocument, prepareImport, replaceDocument, createStorageClient, StorageConflictError, saveSelection, restoreSelection } from '../src/storage.js';
+import { createDemo, context, editDocument, uid } from '../src/domain.js';
+import { STORAGE_KEY, MAX_FILE_BYTES, loadDocument, saveDocument, serializeDocument, prepareImport, replaceDocument, createStorageClient, StorageConflictError, saveSelection, restoreSelection, createSnapshot } from '../src/storage.js';
+import { byteLength, largeHistory, navigationHistory } from './helpers/large-history.js';
 
 function memoryStorage(initial = null) {
   const values = new Map(initial === null ? [] : [[STORAGE_KEY, initial]]);
@@ -146,36 +147,6 @@ test('no unguarded fallback: unsupported locks or missing expected source refuse
   assert.equal(backing.getItem(STORAGE_KEY), before);
 });
 
-const byteLength = text => new TextEncoder().encode(text).length;
-function largeHistory(nearLimit = false) {
-  const cycle = createCycle('История тренировок'); cycle.weeks = [];
-  for (let index = 0; index < 100; index++) {
-    const week = createWeek(`Неделя ${index + 1}`);
-    week.sessions[0].name = 'Тренировка спины и ног';
-    week.sessions[0].exercises = [61, 62].map(count => {
-      const exercise = createExercise('Тяга со штангой · история'.padEnd(120, 'я'));
-      exercise.groups = Array.from({ length: 12 }, (_, group) => `Группа ${group + 1}`.padEnd(40, 'я'));
-      exercise.sets = Array.from({ length: count }, () => ({ ...createSet(), plan: { reps: 8, kg: 20 }, actual: { reps: 7, kg: 17.5, rpe: 8 } }));
-      return exercise;
-    });
-    cycle.weeks.push(week);
-  }
-  const first = cycle.weeks[0];
-  const document = { version: 1, cycles: [cycle], selection: { cycleId: cycle.id, weekId: first.id, sessionId: first.sessions[0].id, view: 'workout' } };
-  if (nearLimit) {
-    let length = byteLength(JSON.stringify(document)); let index = 0;
-    while (length < MAX_FILE_BYTES * .97) {
-      const session = cycle.weeks[index++ % cycle.weeks.length].sessions[0];
-      const exercise = structuredClone(first.sessions[0].exercises[0]);
-      exercise.id = uid(); exercise.sets.forEach(set => { set.id = uid(); });
-      const addedBytes = byteLength(JSON.stringify(exercise)) + 1;
-      assert.ok(length + addedBytes <= MAX_FILE_BYTES);
-      session.exercises.push(exercise); length += addedBytes;
-    }
-  }
-  return document;
-}
-
 for (const nearLimit of [false, true]) test(`W3а: generated ${nearLimit ? '95–100% boundary' : '100-week'} history round-trips across import, disk, legacy disk and export`, async t => {
   const history = largeHistory(nearLimit);
   const input = JSON.stringify(history); const pretty = JSON.stringify(history, null, 2);
@@ -216,4 +187,43 @@ for (const nearLimit of [false, true]) test(`W3а: generated ${nearLimit ? '95�
     await assert.rejects(replaceDocument(backing, history, draft, true, { expectedSource: input, locks: exclusiveLocks() }), /5 242 880/);
     assert.equal(backing.getItem(STORAGE_KEY), input);
   }
+});
+
+for (const exactLimit of [false, true]) test(`W3а: navigation across every view exports unchanged ${exactLimit ? 'exact-limit normalized' : '97%'} user data`, async t => {
+  const history = navigationHistory(exactLimit);
+  const input = serializeDocument(history);
+  const size = byteLength(input);
+  t.diagnostic(`Navigation fixture: ${size} normalized UTF-8 bytes; exact=${exactLimit}`);
+  assert.equal(input, JSON.stringify(history), 'no whitespace padding outside normalized JSON');
+  assert.ok(size >= MAX_FILE_BYTES * .97);
+  if (exactLimit) assert.equal(size, MAX_FILE_BYTES);
+  const backing = memoryStorage(input); const client = createStorageClient(backing, { locks: exclusiveLocks() });
+  const acceptedSelection = { ...client.loaded.document.selection };
+  let tab = client.loaded.document;
+  for (const view of ['workout', 'plan', 'history', 'backup']) {
+    tab = editDocument(tab, next => {
+      next.selection.view = view;
+      next.selection.weekId = next.cycles[0].weeks[1].id;
+      next.selection.sessionId = next.cycles[0].weeks[1].sessions[0].id;
+    });
+    const tabStorage = memoryStorage(); saveSelection(tabStorage, tab);
+    assert.equal(restoreSelection(tabStorage, history).selection.view, view);
+    const exported = serializeDocument(createSnapshot(tab, acceptedSelection));
+    assert.equal(exported, input, 'tab view and variable-length record selection do not grow exports');
+    assert.deepEqual(prepareImport(exported).cycles, history.cycles);
+    assert.equal(backing.getItem(STORAGE_KEY), input, 'navigation and export never write diary data');
+  }
+  const exported = serializeDocument(createSnapshot(tab, acceptedSelection));
+  await client.replace(tab, prepareImport(exported), true);
+  assert.deepEqual(loadDocument(backing).document.cycles, history.cycles);
+});
+
+test('durable selection repairs deleted references without mutating tab selection or surviving data', () => {
+  const history = createDemo(); const accepted = { ...history.selection };
+  const tab = editDocument(history, next => { next.cycles[0].weeks.shift(); next.selection.view = 'backup'; });
+  const snapshot = createSnapshot(tab, accepted);
+  assert.equal(snapshot.selection.weekId, tab.cycles[0].weeks[0].id);
+  assert.equal(snapshot.selection.view, accepted.view);
+  assert.equal(tab.selection.view, 'backup');
+  assert.deepEqual(snapshot.cycles, tab.cycles);
 });

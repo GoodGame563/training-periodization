@@ -1,4 +1,4 @@
-import { createDemo, validateDocument, editDocument } from './domain.js';
+import { createDemo, validateDocument, editDocument, normalizeSelection } from './domain.js';
 
 export const STORAGE_KEY = 'cycle.diary.v1';
 export const SELECTION_KEY = 'cycle.selection.v1';
@@ -11,6 +11,13 @@ export class StorageConflictError extends Error {
     super('Дневник изменён в другой вкладке. Ваш черновик не записан поверх новой версии. Экспортируйте его или перечитайте сохранённые записи.');
     this.name = 'StorageConflictError';
   }
+}
+// Keep the accepted v1 selection in durable snapshots. Current tab navigation
+// lives in sessionStorage and cannot grow a previously accepted payload. If a
+// data edit deletes a referenced record, normalize only that durable reference.
+export function createSnapshot(document, acceptedSelection) {
+  validateDocument(document);
+  return validateDocument(normalizeSelection({ ...document, selection: { ...acceptedSelection } }));
 }
 export function serializeDocument(document) {
   validateDocument(document);

@@ -1,11 +1,12 @@
 import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted } from './domain.js';
-import { MAX_FILE_BYTES, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport } from './storage.js';
+import { MAX_FILE_BYTES, createSnapshot, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
 const storage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
 const selectionStorage = { getItem: key => sessionStorage.getItem(key), setItem: (key, value) => sessionStorage.setItem(key, value) };
 const storageClient = createStorageClient(storage);
 const loaded = storageClient.loaded;
+let acceptedSelection = { ...loaded.document.selection };
 let diary = restoreSelection(selectionStorage, loaded.document);
 let storageError = loaded.error;
 let recovery = Boolean(loaded.recovery);
@@ -57,7 +58,7 @@ function download(text, filename, type = 'application/json') {
 }
 function exportDiary() {
   try {
-    download(serializeDocument(diary), `cycle-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    download(serializeDocument(createSnapshot(diary, acceptedSelection)), `cycle-backup-${new Date().toISOString().slice(0, 10)}.json`);
     showNotice('Резервная копия подготовлена');
   } catch (error) { showNotice(error.message); }
 }
@@ -68,6 +69,7 @@ function updateStorageUI() {
   if (!storageError) return;
   alert.append(el('div', {}, el('strong', {}, conflict ? 'Конфликт с другой вкладкой' : recovery ? 'Автосохранение приостановлено' : 'Не удалось сохранить изменения'), el('p', {}, storageError)), el('div', { class: 'actions' }, button('Экспорт текущих записей', exportDiary, 'button small'), conflict ? button('Перечитать сохранённые записи', () => showDialog('Перечитать сохранённый дневник?', el('p', { class: 'dialog-copy' }, 'Черновик этой вкладки будет заменён сохранённой версией. Сначала экспортируйте его, если хотите оставить свои правки.'), 'Перечитать записи', (form, dialog) => withLockedDialog(form, dialog, async () => {
     const result = await storageClient.reload();
+    acceptedSelection = { ...result.document.selection };
     diary = restoreSelection(selectionStorage, result.document);
     recovery = Boolean(result.recovery); originalRaw = result.raw; storageError = result.error;
     conflict = false; dirty = false; hasSaved = result.source !== null && !recovery;
@@ -84,7 +86,7 @@ async function persist() {
   pendingWrites++;
   updateStorageUI();
   try {
-    await storageClient.save(diary);
+    await storageClient.save(createSnapshot(diary, acceptedSelection));
     hasSaved = true;
     if (version === editVersion) { dirty = false; storageError = null; }
   } catch (error) {
@@ -94,7 +96,13 @@ async function persist() {
   updateStorageUI();
 }
 function commit(operation, redraw = true) {
-  try { const next = editDocument(diary, operation); serializeDocument(next); diary = next; }
+  try {
+    const next = editDocument(diary, operation);
+    const snapshot = createSnapshot(next, acceptedSelection);
+    serializeDocument(snapshot);
+    acceptedSelection = snapshot.selection;
+    diary = next;
+  }
   catch (error) { showNotice(error.message); return false; }
   editVersion++; dirty = true;
   saveSelection(selectionStorage, diary);
@@ -103,7 +111,7 @@ function commit(operation, redraw = true) {
   return true;
 }
 function navigate(operation) {
-  try { const next = editDocument(diary, operation); serializeDocument(next); diary = next; }
+  try { diary = editDocument(diary, operation); }
   catch (error) { showNotice(error.message); return false; }
   saveSelection(selectionStorage, diary);
   render();
@@ -325,7 +333,7 @@ function renderHistory() {
 function renderBackup() {
   const content = el('div', {}, heading('Резервная копия', 'Сохраните дневник файлом и перенесите на другое устройство'));
   const count = diary.cycles.length; const weeks = diary.cycles.reduce((sum, cycle) => sum + cycle.weeks.length, 0);
-  content.append(el('section', { class: 'panel backup-panel' }, el('div', { class: 'backup-number' }, 'JSON', el('span', {}, 'Версия 1')), el('h2', {}, 'Весь дневник в одном файле'), el('p', { class: 'muted' }, `Циклов: ${count} · Недель: ${weeks}. В файл войдут план, факт и выбранная тренировка.`), button('Скачать JSON', exportDiary, 'button primary', { 'data-testid': 'export' })));
+  content.append(el('section', { class: 'panel backup-panel' }, el('div', { class: 'backup-number' }, 'JSON', el('span', {}, 'Версия 1')), el('h2', {}, 'Весь дневник в одном файле'), el('p', { class: 'muted' }, `Циклов: ${count} · Недель: ${weeks}. В файл войдут все недели, упражнения, план и факт.`), button('Скачать JSON', exportDiary, 'button primary', { 'data-testid': 'export' })));
   const status = el('p', { id: 'import-status', class: 'import-status', role: 'alert' });
   const input = el('input', { id: 'import-file', type: 'file', accept: '.json,application/json', 'aria-describedby': 'import-help import-status' });
   input.addEventListener('change', async () => {
@@ -337,7 +345,7 @@ function renderBackup() {
       const weeks = candidate.cycles.reduce((sum, item) => sum + item.weeks.length, 0);
       showDialog('Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}»: циклов ${candidate.cycles.length}, недель ${weeks}.`), el('p', { class: 'dialog-copy' }, 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), 'Заменить дневник', (form, dialog) => withLockedDialog(form, dialog, async () => {
         try {
-          diary = await storageClient.replace(diary, candidate, true); recovery = false; storageError = null; originalRaw = null; dirty = false; hasSaved = true; conflict = false; saveSelection(selectionStorage, diary); dialog.close(); render(); showNotice('Дневник восстановлен из файла');
+          diary = await storageClient.replace(diary, candidate, true); acceptedSelection = { ...diary.selection }; recovery = false; storageError = null; originalRaw = null; dirty = false; hasSaved = true; conflict = false; saveSelection(selectionStorage, diary); dialog.close(); render(); showNotice('Дневник восстановлен из файла');
         } catch (err) { dialog.close(); status.textContent = `Импорт не выполнен: ${err.message} Прежний дневник сохранён.`; if (err instanceof StorageConflictError) { conflict = true; storageError = err.message; updateStorageUI(); } }
       }));
     } catch (error) { status.textContent = `Импорт не выполнен: ${error.message} Прежний дневник сохранён.`; }
