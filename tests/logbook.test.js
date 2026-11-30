@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSet, uid, editDocument, validateDocument } from '../src/domain.js';
+import { createSet, createDemo, uid, editDocument, validateDocument } from '../src/domain.js';
 import { createPersonalProgram } from '../src/personal-program.js';
 import { readLogbook, editLogbook, previousExercise, workoutHistory, startWorkout, updateDraftSet, finishWorkout, addProgramExercise, mergeLogbookDiary } from '../src/logbook.js';
 import { createStorageClient, serializeDocument, prepareImport, loadDocument, prepareImportCandidate, createSnapshot } from '../src/storage.js';
@@ -167,4 +167,74 @@ test('L3/L4: reimporting a known legacy source uses established identity after a
   const importedSession = merged.cycles.at(-1).weeks[0].sessions.at(-1);
   assert.equal(merged.logbook.links.find(link => link.legacyExerciseId === importedSession.exercises[0].id).exerciseId, id);
   assert.equal(previousExercise(merged, 'light', id).sets[0].actual.reps, 12);
+});
+
+
+test('L4/L5: duplicate imported names remain distinct and ambiguous legacy occurrences stay unlinked', () => {
+  let current = editLogbook(tiny(), book => { book.templates[0].exercises = []; });
+  let imported = addProgramExercise(tiny(), 'light', 'Тестовое упражнение');
+  imported = startWorkout(imported, 'light', T1);
+  for (const exercise of imported.logbook.draft.exercises) imported = updateDraftSet(imported, exercise.id, exercise.sets[0].id, { reps: 8, kg: 17 });
+  imported = finishWorkout(imported, T2);
+  let merged = mergeLogbookDiary(current, imported);
+  assert.equal(merged.logbook.templates[0].exercises.length, 2);
+  assert.equal(new Set(merged.logbook.records[0].exercises.map(e => e.exerciseId)).size, 2);
+  assert.deepEqual(prepareImport(serializeDocument(merged)), merged);
+  // A unique local name cannot absorb either of two unrelated same-name IDs.
+  merged = mergeLogbookDiary(tiny(), imported);
+  assert.equal(merged.logbook.templates[0].exercises.length, 3);
+  assert.equal(new Set(merged.logbook.records[0].exercises.map(e => e.exerciseId)).size, 2);
+  let legacy = archive(createPersonalProgram(), 'light', 'Подтягивания', [['working', 5, 0]]);
+  legacy = editDocument(legacy, next => {
+    const session = next.cycles[0].weeks[0].sessions.at(-1);
+    session.exercises.push({ ...structuredClone(session.exercises[0]), id: uid(), sets: [{ ...createSet(), actual: { reps: 6, kg: 0, rpe: null } }] });
+  });
+  const session = legacy.cycles[0].weeks[0].sessions.at(-1);
+  assert.equal(readLogbook(legacy).links.filter(link => session.exercises.some(e => e.id === link.legacyExerciseId)).length, 0);
+});
+
+test('L3/L5: historical-only imported identity stays known after deletion from incoming template', () => {
+  let original = record(tiny(), 'light', 9, 26, T1);
+  const id = original.logbook.templates[0].exercises[0].id;
+  const newer = record(original, 'light', 10, 28, T2);
+  const imported = editLogbook(newer, book => { book.templates[0].exercises = []; });
+  const merged = mergeLogbookDiary(original, imported);
+  assert.equal(merged.logbook.records.at(-1).exercises[0].exerciseId, id);
+  assert.equal(previousExercise(merged, 'light', id).sets[0].actual.kg, 28);
+  // Locally deleted keys are retained in records/links too, and may be restored.
+  const deleted = editLogbook(original, book => { book.templates[0].exercises = []; });
+  const restored = mergeLogbookDiary(deleted, newer);
+  assert.equal(restored.logbook.templates[0].exercises[0].id, id);
+  assert.equal(previousExercise(restored, 'light', id).sets[0].actual.kg, 28);
+});
+
+test('L5: exact imported identities reserve matches before a differently named fallback', () => {
+  const current = tiny(); const id = current.logbook.templates[0].exercises[0].id;
+  const imported = editLogbook(current, book => {
+    const original = book.templates[0].exercises[0]; original.name = 'После переименования';
+    book.templates[0].exercises.unshift({ ...structuredClone(original), id: uid(), name: 'Тестовое упражнение' });
+  });
+  const merged = mergeLogbookDiary(current, imported);
+  assert.equal(merged.logbook.templates[0].exercises.length, 2);
+  assert.equal(merged.logbook.templates[0].exercises[0].id, id);
+  assert.notEqual(merged.logbook.templates[0].exercises[1].id, id);
+});
+
+
+test('L5: adding an unrelated legacy plan preserves the active derived program and budget atomicity', () => {
+  const current = createDemo();
+  const before = serializeDocument(current);
+  const contract = book => book.templates.map(t => ({ load: t.load, names: t.exercises.map(e => e.name), targets: t.exercises.map(e => e.targets) }));
+  const expected = contract(readLogbook(current));
+  const incoming = editDocument(createPersonalProgram(), next => { next.cycles[0].weeks[0].sessions[0].exercises[0].name = 'Чужое архивное упражнение'; });
+  const merged = prepareImportCandidate(current, incoming);
+  assert.deepEqual(contract(readLogbook(merged)), expected);
+  assert.ok(merged.logbook);
+  assert.deepEqual(merged.cycles.slice(0,1), current.cycles);
+  assert.equal(serializeDocument(current), before);
+  const equivalent = prepareImportCandidate(current, createDemo());
+  assert.equal(Object.hasOwn(equivalent, 'logbook'), false);
+  const full = navigationHistory(true); const fullBefore = serializeDocument(full);
+  assert.throws(() => prepareImportCandidate(full, incoming), /5 242 880/);
+  assert.equal(serializeDocument(full), fullBefore);
 });

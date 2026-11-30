@@ -17,10 +17,12 @@ function matchLinks(document, templates) {
   const links = [];
   for (const session of sessions(document)) {
     const template = templates.find(t => t.load === session.load); if (!template) continue;
+    const occurrences = new Map();
+    for (const exercise of session.exercises) { const name = canonical(exercise.name); occurrences.set(name, (occurrences.get(name) ?? 0) + 1); }
     for (const exercise of session.exercises) {
       const matches = template.exercises.filter(e => canonical(e.name) === canonical(exercise.name));
       // Ambiguous repeated names never establish an inferred identity.
-      if (matches.length === 1) links.push({ legacyExerciseId: exercise.id, exerciseId: matches[0].id });
+      if (matches.length === 1 && occurrences.get(canonical(exercise.name)) === 1) links.push({ legacyExerciseId: exercise.id, exerciseId: matches[0].id });
     }
   }
   return links;
@@ -127,8 +129,14 @@ export function addProgramExercise(document, load, name) {
 export function mergeLogbookDiary(current, imported) {
   const incomingLegacy = clone(imported); delete incomingLegacy.logbook;
   const result = appendDocument(current, incomingLegacy);
-  if (!current.logbook && !imported.logbook) return result;
-  const book = clone(readLogbook(current));
+  const currentBook = readLogbook(current);
+  if (!current.logbook && !imported.logbook) {
+    const content = book => book.templates.map(t => ({ load: t.load, name: t.name, notes: t.notes ?? null, exercises: t.exercises.map(e => ({ name: e.name, groups: e.groups, weightMode: e.weightMode, notes: e.notes ?? null, targets: e.targets.map(p => ({ reps: p.reps, repsMax: p.repsMax ?? null, kg: p.kg })) })) }));
+    // Avoid inflating equivalent legacy imports, but do not let a new archive
+    // silently select a different program on the next derivation.
+    if (JSON.stringify(content(currentBook)) === JSON.stringify(content(readLogbook(result)))) return result;
+  }
+  const book = clone(currentBook);
   const incoming = imported.logbook;
   const sourceExercises = sessions(imported).flatMap(s => s.exercises);
   const addedDocument = { ...result, cycles: result.cycles.slice(current.cycles.length) };
@@ -137,16 +145,38 @@ export function mergeLogbookDiary(current, imported) {
   if (incoming) {
     if (book.draft && incoming.draft) throw new Error('В обоих дневниках есть незавершённая тренировка. Завершите одну или используйте полную замену.');
     const keys = new Map();
+    const known = new Set([
+      ...book.templates.flatMap(t => t.exercises.map(e => e.id)),
+      ...book.records.flatMap(r => r.exercises.map(e => e.exerciseId)),
+      ...(book.draft?.exercises.map(e => e.exerciseId) ?? []),
+      ...book.links.map(link => link.exerciseId)
+    ]);
     for (const template of incoming.templates) {
       const target = book.templates.find(t => t.load === template.load);
+      const originals = [...target.exercises];
+      const reserved = new Set();
+      const occurrences = new Map();
       for (const exercise of template.exercises) {
-        let match = target.exercises.find(e => e.id === exercise.id);
-        if (!match) { const names = target.exercises.filter(e => canonical(e.name) === canonical(exercise.name)); if (names.length === 1) match = names[0]; }
-        if (!match) { match = { ...clone(exercise), id: uid() }; target.exercises.push(match); }
-        keys.set(exercise.id, match.id);
+        const name = canonical(exercise.name); occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+        // Reserve exact identities before any name fallback can claim them.
+        if (originals.some(e => e.id === exercise.id)) { keys.set(exercise.id, exercise.id); reserved.add(exercise.id); }
+      }
+      for (const exercise of template.exercises) {
+        if (keys.has(exercise.id)) continue;
+        if (known.has(exercise.id)) {
+          // This key may survive only in history after program deletion.
+          keys.set(exercise.id, exercise.id);
+          target.exercises.push({ ...clone(exercise), id: exercise.id });
+          reserved.add(exercise.id);
+          continue;
+        }
+        const names = originals.filter(e => canonical(e.name) === canonical(exercise.name));
+        const match = occurrences.get(canonical(exercise.name)) === 1 && names.length === 1 && !reserved.has(names[0].id) ? names[0] : null;
+        if (match) { keys.set(exercise.id, match.id); reserved.add(match.id); }
+        else { const added = { ...clone(exercise), id: uid() }; target.exercises.push(added); keys.set(exercise.id, added.id); }
       }
     }
-    const key = id => { if (!keys.has(id)) keys.set(id, uid()); return keys.get(id); };
+    const key = id => { if (!keys.has(id)) keys.set(id, known.has(id) ? id : uid()); return keys.get(id); };
     for (const link of incoming.links) book.links.push({ legacyExerciseId: legacyIds.get(link.legacyExerciseId), exerciseId: key(link.exerciseId) });
     const remap = record => {
       const copy = clone(record); copy.id = uid();
