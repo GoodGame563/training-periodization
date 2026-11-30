@@ -1,4 +1,5 @@
-import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted } from './domain.js';
+import { createPersonalProgram } from './personal-program.js';
+import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted, appendDocument } from './domain.js';
 import { MAX_FILE_BYTES, createSnapshot, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
@@ -220,17 +221,18 @@ function renderPlanTools() {
 
 function numericField(exerciseId, setId, side, kind, value, index) {
   const id = `${setId}-${side}-${kind}`;
-  const labels = { reps: 'Повт.', kg: 'кг', rpe: 'RPE' };
+  const labels = { reps: 'Повт.', repsMax: 'До повт.', kg: 'кг', rpe: 'RPE' };
   const input = el('input', { id, value: value === null ? '' : String(value).replace('.', ','), type: 'text', inputmode: kind === 'reps' ? 'numeric' : 'decimal', autocomplete: 'off', placeholder: '—', 'aria-label': `${side === 'plan' ? 'План' : 'Факт'}, ${labels[kind]}, подход ${index + 1}`, 'data-side': side, 'data-kind': kind });
   const error = el('span', { id: `${id}-error`, class: 'field-error' }); input.setAttribute('aria-describedby', error.id);
   input.addEventListener('input', () => {
     try {
-      const value = parseNumber(input.value, kind);
+      const value = parseNumber(input.value, kind === 'repsMax' ? 'reps' : kind);
       input.removeAttribute('aria-invalid'); input.setCustomValidity(''); error.textContent = '';
-      commit(document => {
+      const saved = commit(document => {
         const exercise = currentIn(document).session.exercises.find(item => item.id === exerciseId);
         exercise.sets.find(item => item.id === setId)[side][kind] = value;
       }, false);
+      if (!saved) throw new Error('Значение не принято. Проверьте диапазон повторений.');
       const set = context(diary).session.exercises.find(item => item.id === exerciseId).sets.find(item => item.id === setId);
       input.closest('.set-entry')?.classList.toggle('completed', isCompleted(set));
     } catch (err) {
@@ -240,9 +242,9 @@ function numericField(exerciseId, setId, side, kind, value, index) {
   return el('div', { class: 'number-field' }, field(labels[kind], input), error);
 }
 function renderSet(exercise, set, index) {
-  const valueGroup = side => el('fieldset', { class: `set-group ${side}` }, el('legend', {}, side === 'plan' ? 'План' : 'Факт'), el('div', { class: 'pair' }, numericField(exercise.id, set.id, side, 'reps', set[side].reps, index), numericField(exercise.id, set.id, side, 'kg', set[side].kg, index)));
+  const valueGroup = side => el('fieldset', { class: `set-group ${side}` }, el('legend', {}, side === 'plan' ? 'План' : 'Факт'), el('div', { class: 'pair' }, numericField(exercise.id, set.id, side, 'reps', set[side].reps, index), numericField(exercise.id, set.id, side, 'kg', set[side].kg, index)), side === 'plan' && Object.hasOwn(set.plan, 'repsMax') ? numericField(exercise.id, set.id, side, 'repsMax', set.plan.repsMax, index) : null);
   return el('div', { class: `set-entry${isCompleted(set) ? ' completed' : ''}`, 'data-set-id': set.id },
-    el('div', { class: 'set-top' }, el('span', { class: 'set-number' }, `Подход ${index + 1}`), button('×', () => confirmAction('Удалить подход?', `Подход ${index + 1} с планом и фактом будет удалён из «${exercise.name}».`, () => commit(document => {
+    el('div', { class: 'set-top' }, el('span', { class: 'set-number' }, `${set.kind === 'warmup' ? 'Разминка' : set.kind === 'unclassified' ? 'Тип не уточнён' : 'Подход'} ${set.sourceLabel ?? index + 1}`), button('×', () => confirmAction('Удалить подход?', `Подход ${index + 1} с планом и фактом будет удалён из «${exercise.name}».`, () => commit(document => {
       const selected = currentIn(document).session.exercises.find(item => item.id === exercise.id); selected.sets = selected.sets.filter(item => item.id !== set.id);
     })), 'icon-button', { 'aria-label': `Удалить подход ${index + 1} в упражнении ${exercise.name}` })),
     el('div', { class: 'set-values' }, valueGroup('plan'), valueGroup('actual')),
@@ -251,10 +253,14 @@ function renderSet(exercise, set, index) {
 function renderExercise(exercise, index) {
   const card = el('article', { class: 'panel exercise-card', 'data-exercise-id': exercise.id },
     el('div', { class: 'exercise-heading' }, el('span', { class: 'exercise-index' }, String(index + 1).padStart(2, '0')), el('div', {}, el('h3', {}, exercise.name), el('p', { class: 'muscles' }, exercise.groups.length ? exercise.groups.join(' · ') : 'Группы мышц не назначены'))));
-  const settings = el('details', { class: 'exercise-settings' }, el('summary', {}, 'Название и мышцы'), el('div', { class: 'settings-body' },
+  const weightMode = el('select', { id: `${exercise.id}-weight-mode` }, ...[['external', 'Рабочий вес'], ['additional', 'Дополнительный вес (+кг)'], ['assistance', 'Помощь тренажёра (кг помощи)'], ['bodyweight', 'Собственный вес (0 кг дополнительного)']].map(([value, label]) => el('option', { value, selected: (exercise.weightMode ?? 'external') === value }, label)));
+  weightMode.addEventListener('change', () => commit(document => { currentIn(document).session.exercises.find(item => item.id === exercise.id).weightMode = weightMode.value; }));
+  const settings = el('details', { class: 'exercise-settings' }, el('summary', {}, 'Название и мышцы'), el('div', { class: 'settings-body' }, field('Как учитывать вес', weightMode),
     editableText(`${exercise.id}-name`, 'Упражнение', exercise.name, value => { commit(document => { currentIn(document).session.exercises.find(item => item.id === exercise.id).name = value; }, false); card.querySelector('h3').textContent = value; }),
     editableText(`${exercise.id}-groups`, 'Группы мышц через запятую', exercise.groups.join(', '), value => { commit(document => { currentIn(document).session.exercises.find(item => item.id === exercise.id).groups = value; }, false); card.querySelector('.muscles').textContent = value.length ? value.join(' · ') : 'Группы мышц не назначены'; }, { max: 500, groups: true, help: `Например: ${GROUPS.slice(0, 4).join(', ')}. Можно указать свои.` }),
     button('Удалить упражнение', () => confirmAction('Удалить упражнение?', `«${exercise.name}» и его подходы будут удалены только из выбранной тренировки.`, () => commit(document => { const { session } = currentIn(document); session.exercises = session.exercises.filter(item => item.id !== exercise.id); })), 'text-button danger')));
+  const weightLabels = { external: 'Рабочий вес', additional: 'Дополнительный вес · +кг', assistance: 'Помощь тренажёра · кг помощи (не поднятый вес)', bodyweight: 'Собственный вес · 0 кг дополнительного веса' };
+  if (exercise.weightMode || exercise.notes) card.append(el('p', { class: 'method-note' }, [weightLabels[exercise.weightMode], exercise.notes].filter(Boolean).join('. ')));
   card.append(settings, el('div', { class: 'sets-list' }, exercise.sets.map((set, index) => renderSet(exercise, set, index))), button('+ Подход', () => {
     let id;
     if (commit(document => { const item = currentIn(document).session.exercises.find(item => item.id === exercise.id); const set = createSet(); const last = item.sets.at(-1); if (last) set.plan = { ...last.plan }; id = set.id; item.sets.push(set); })) {
@@ -277,8 +283,8 @@ function updateLiveCounts() {
   for (const node of document.querySelectorAll('[data-live]')) {
     const key = node.dataset.live;
     if (key === 'session-count') {
-      const sets = session?.exercises.flatMap(item => item.sets) ?? [];
-      node.textContent = `${sets.filter(isCompleted).length} из ${sets.length} подходов с фактом`;
+      const sets = (session?.exercises.flatMap(item => item.sets) ?? []).filter(set => set.kind === undefined || set.kind === 'working');
+      node.textContent = `${sets.filter(isCompleted).length} из ${sets.length} рабочих подходов с фактом`;
     } else node.textContent = format(totals[key]);
   }
 }
@@ -300,7 +306,8 @@ function renderWorkout() {
     if (done) requestAnimationFrame(() => document.querySelector(`[data-exercise-id="${id}"]`)?.scrollIntoView({ block: 'nearest' }));
     return done;
   });
-  content.append(el('div', { class: 'session-heading' }, el('div', {}, el('h2', {}, `${SHORT_DAYS[session.day]} · ${session.name}`), el('p', { class: 'muted', 'data-live': 'session-count' }, `${session.exercises.flatMap(item => item.sets).filter(isCompleted).length} из ${session.exercises.flatMap(item => item.sets).length} подходов с фактом`)), !plan && button('Изменить сплит', () => changeView('plan'), 'text-button')));
+  content.append(el('div', { class: 'session-heading' }, el('div', {}, el('h2', {}, `${SHORT_DAYS[session.day]} · ${session.name}`), el('p', { class: 'muted', 'data-live': 'session-count' }, `${session.exercises.flatMap(item => item.sets).filter(isCompleted).length} из ${session.exercises.flatMap(item => item.sets).filter(set => set.kind === undefined || set.kind === 'working').length} рабочих подходов с фактом`)), !plan && button('Изменить сплит', () => changeView('plan'), 'text-button')));
+  if (session.notes) content.append(el('p', { class: 'method-note' }, session.notes));
   const list = el('div', { class: 'exercise-list' }, session.exercises.length ? session.exercises.map(renderExercise) : emptyState('Добавьте первое упражнение', 'Назовите упражнение, укажите группы мышц и заполните план. Факт можно записать на тренировке.'), button('+ Упражнение', addExercise, 'button primary add-exercise', { disabled: session.exercises.length >= LIMITS.exercises, 'data-testid': 'add-exercise' }));
   content.append(el('div', { class: 'workspace-grid' }, list, quickSummary())); return content;
 }
@@ -310,20 +317,21 @@ function renderHistory() {
   const content = el('div', {}, heading('История и нагрузка', 'Справка по выбранной неделе'), renderContext());
   const { week } = context(diary); if (!week) { content.append(emptyState('Выберите неделю', 'Создайте цикл и неделю в разделе «План».')); return content; }
   const totals = weekSummary(week);
-  content.append(el('div', { class: 'history-stats panel' }, el('div', {}, el('span', { class: 'muted' }, 'Подходы · план / факт'), el('strong', {}, `${format(totals.planned)} / ${format(totals.completed)}`)), el('div', {}, el('span', { class: 'muted' }, 'Объём · план / факт'), el('strong', {}, `${format(totals.planVolume)} / ${format(totals.actualVolume)}`), el('span', { class: 'field-help' }, 'кг × повторения'))));
+  content.append(el('div', { class: 'history-stats panel' }, el('div', {}, el('span', { class: 'muted' }, 'Подходы · план / факт'), el('strong', {}, `${format(totals.planned)} / ${format(totals.completed)}`)), el('div', {}, el('span', { class: 'muted' }, 'Объём · план / факт'), el('strong', {}, `${format(totals.planVolume)} / ${format(totals.actualVolume)}`), el('span', { class: 'field-help' }, 'кг × повторения · помощь тренажёра исключена'))));
   const groups = el('section', { class: 'panel muscle-panel' }, el('h2', {}, 'Подходы по мышечным группам'), el('p', { class: 'muted' }, 'За выбранную неделю · план / факт'));
   if (!totals.groups.length) groups.append(el('p', { class: 'muted' }, 'Назначьте упражнению группы мышц в разделе «Название и мышцы».'));
   for (const group of totals.groups) {
     const max = Math.max(1, ...totals.groups.map(item => Math.max(item.planned, item.completed)));
     groups.append(el('div', { class: 'muscle-row' }, el('div', { class: 'muscle-label' }, el('span', {}, group.name), el('span', { class: 'tabular' }, `${group.planned} / ${group.completed}`)), el('div', { class: 'bars', 'aria-hidden': true }, el('div', { class: 'bar-plan', style: `width:${group.planned / max * 100}%` }), el('div', { class: 'bar-actual', style: `width:${group.completed / max * 100}%` }))));
   }
-  groups.append(el('div', { class: 'chart-legend' }, el('span', { class: 'legend-plan' }, 'План'), el('span', { class: 'legend-actual' }, 'Факт')), el('p', { class: 'method-note' }, 'Каждый подход считается полностью в каждой назначенной группе. Поэтому сумма по группам может быть больше общего числа подходов. План и факт учитываются при повторениях > 0 и указанном весе, включая 0 кг. Это ориентир для дневника, а не оценка восстановления или рекомендация нагрузки.'));
+  groups.append(el('div', { class: 'chart-legend' }, el('span', { class: 'legend-plan' }, 'План'), el('span', { class: 'legend-actual' }, 'Факт')), el('p', { class: 'method-note' }, 'Каждый подход считается полностью в каждой назначенной группе. Поэтому сумма по группам может быть больше общего числа подходов. Только рабочие подходы: разминка и подходы неуточнённого типа исключены. План и факт учитываются при повторениях > 0 и указанном весе, включая 0 кг. Вес помощи тренажёра не входит в объём кг × повторения. Это ориентир для дневника, а не оценка восстановления или рекомендация нагрузки.'));
   content.append(groups);
   const history = el('section', { class: 'history-list' }, el('h2', {}, 'Записи тренировок'));
   for (const session of week.sessions) {
-    const sets = session.exercises.flatMap(item => item.sets);
+    const sets = session.exercises.flatMap(item => item.sets).filter(set => set.kind === undefined || set.kind === 'working');
     const details = el('details', { class: 'panel history-session' }, el('summary', {}, el('span', {}, `${SHORT_DAYS[session.day]} · ${session.name}`), el('span', { class: 'muted' }, `${sets.filter(isCompleted).length} / ${sets.length} с фактом`)));
-    for (const exercise of session.exercises) details.append(el('div', { class: 'history-exercise' }, el('h3', {}, exercise.name), exercise.sets.map((set, index) => el('div', { class: 'history-set' }, el('span', { class: 'muted' }, `#${index + 1}`), el('span', {}, `План ${format(set.plan.reps)} × ${format(set.plan.kg)} кг`), el('span', {}, `Факт ${format(set.actual.reps)} × ${format(set.actual.kg)} кг${set.actual.rpe !== null ? ` · RPE ${format(set.actual.rpe)}` : ''}`)))));
+    if (session.notes) details.append(el('p', { class: 'method-note' }, session.notes));
+    for (const exercise of session.exercises) details.append(el('div', { class: 'history-exercise' }, el('h3', {}, exercise.name), exercise.notes && el('p', { class: 'method-note' }, exercise.notes), exercise.weightMode === 'assistance' && el('p', { class: 'method-note' }, 'кг — помощь тренажёра, не поднятый вес'), exercise.sets.map((set, index) => el('div', { class: 'history-set' }, el('span', { class: 'muted' }, `${set.kind === 'warmup' ? 'Разминка ' : set.kind === 'unclassified' ? 'Тип не уточнён ' : '#'}${set.sourceLabel ?? index + 1}`), el('span', {}, `План ${format(set.plan.reps)}${set.plan.repsMax != null ? `–${format(set.plan.repsMax)}` : ''} × ${format(set.plan.kg)} кг`), el('span', {}, `Факт ${format(set.actual.reps)} × ${format(set.actual.kg)} кг${set.actual.rpe !== null ? ` · RPE ${format(set.actual.rpe)}` : ''}`)))));
     details.append(button('Открыть тренировку', () => { navigate(document => { document.selection.sessionId = session.id; document.selection.view = 'workout'; }); window.scrollTo({ top: 0 }); }, 'button secondary'));
     history.append(details);
   }
@@ -334,6 +342,8 @@ function renderBackup() {
   const content = el('div', {}, heading('Резервная копия', 'Сохраните дневник файлом и перенесите на другое устройство'));
   const count = diary.cycles.length; const weeks = diary.cycles.reduce((sum, cycle) => sum + cycle.weeks.length, 0);
   content.append(el('section', { class: 'panel backup-panel' }, el('div', { class: 'backup-number' }, 'JSON', el('span', {}, 'Версия 1')), el('h2', {}, 'Весь дневник в одном файле'), el('p', { class: 'muted' }, `Циклов: ${count} · Недель: ${weeks}. В файл войдут все недели, упражнения, план и факт.`), button('Скачать JSON', exportDiary, 'button primary', { 'data-testid': 'export' })));
+  content.append(el('section', { class: 'panel backup-panel' }, el('h2', {}, 'Моя программа Пн / Ср / Пт'), el('p', { class: 'muted' }, 'Добавит отдельный цикл: лёгкая 11 упражнений / 20 подходов, средняя 14 / 25, тяжёлая 10 / 18. Ваши текущие циклы и факты сохранятся.'), button('Добавить мою программу', () => confirmAction('Добавить личную программу?', 'Будет создан отдельный цикл с указанными весами, диапазонами повторений и RIR. Факт останется пустым.', () => { try { const next = appendDocument(diary, createPersonalProgram()); commit(document => Object.assign(document, next)); } catch (error) { showNotice(error.message); } }, 'Добавить цикл'), 'button secondary')));
+  const mode = el('select', { id: 'import-mode' }, el('option', { value: 'add' }, 'Добавить циклы к моим записям'), el('option', { value: 'replace' }, 'Заменить весь дневник'));
   const status = el('p', { id: 'import-status', class: 'import-status', role: 'alert' });
   const input = el('input', { id: 'import-file', type: 'file', accept: '.json,application/json', 'aria-describedby': 'import-help import-status' });
   input.addEventListener('change', async () => {
@@ -341,17 +351,20 @@ function renderBackup() {
     status.textContent = '';
     try {
       if (file.size > MAX_FILE_BYTES) throw new Error('Файл должен быть не больше 5 МБ.');
-      const candidate = prepareImport(await file.text());
+      const imported = prepareImport(await file.text());
+      const additive = mode.value === 'add';
+      const candidate = additive ? appendDocument(diary, imported) : imported;
+      serializeDocument(candidate);
       const weeks = candidate.cycles.reduce((sum, item) => sum + item.weeks.length, 0);
-      showDialog('Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}»: циклов ${candidate.cycles.length}, недель ${weeks}.`), el('p', { class: 'dialog-copy' }, 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), 'Заменить дневник', (form, dialog) => withLockedDialog(form, dialog, async () => {
+      showDialog(additive ? 'Добавить циклы из файла?' : 'Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}». После импорта циклов: ${candidate.cycles.length}, недель: ${weeks}.`), el('p', { class: 'dialog-copy' }, additive ? 'Текущие циклы, план и факты сохранятся. Циклы файла добавятся отдельно с новыми ID.' : 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), additive ? 'Добавить циклы' : 'Заменить дневник', (form, dialog) => withLockedDialog(form, dialog, async () => {
         try {
-          diary = await storageClient.replace(diary, candidate, true); acceptedSelection = { ...diary.selection }; recovery = false; storageError = null; originalRaw = null; dirty = false; hasSaved = true; conflict = false; saveSelection(selectionStorage, diary); dialog.close(); render(); showNotice('Дневник восстановлен из файла');
+          diary = await storageClient.replace(diary, candidate, true); acceptedSelection = { ...diary.selection }; recovery = false; storageError = null; originalRaw = null; dirty = false; hasSaved = true; conflict = false; saveSelection(selectionStorage, diary); dialog.close(); render(); showNotice(additive ? 'Циклы добавлены; прежние записи сохранены' : 'Дневник восстановлен из файла');
         } catch (err) { dialog.close(); status.textContent = `Импорт не выполнен: ${err.message} Прежний дневник сохранён.`; if (err instanceof StorageConflictError) { conflict = true; storageError = err.message; updateStorageUI(); } }
       }));
     } catch (error) { status.textContent = `Импорт не выполнен: ${error.message} Прежний дневник сохранён.`; }
     finally { input.value = ''; }
   });
-  content.append(el('section', { class: 'panel backup-panel' }, el('h2', {}, 'Восстановить из файла'), el('p', { id: 'import-help', class: 'muted' }, 'Выберите JSON, экспортированный из «Цикла». Файл проверится до замены. Максимум 5 МБ.'), field('Файл резервной копии', input), status));
+  content.append(el('section', { class: 'panel backup-panel' }, el('h2', {}, 'Восстановить из файла'), el('p', { id: 'import-help', class: 'muted' }, 'Выберите JSON, экспортированный из «Цикла». По умолчанию добавляет циклы и сохраняет существующие записи. Файл проверится до сохранения. Максимум 5 МБ.'), field('Способ импорта', mode), field('Файл резервной копии', input), status));
   content.append(el('section', { class: 'local-note' }, el('h2', {}, 'Где находятся записи'), el('p', {}, 'Только в хранилище этого браузера для текущего адреса сайта. Другой браузер, устройство или адрес откроет отдельный дневник. Очистка данных сайта и приватный режим могут удалить записи.'), el('p', {}, 'Автосохранение не заменяет резервную копию. Переносите данные через JSON; аккаунтов и синхронизации здесь нет. Файл содержит ваши записи — храните его у себя.')));
   return content;
 }

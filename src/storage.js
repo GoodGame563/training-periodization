@@ -1,4 +1,5 @@
-import { createDemo, validateDocument, editDocument, normalizeSelection } from './domain.js';
+import { createPersonalProgram } from './personal-program.js';
+import { validateDocument, editDocument, normalizeSelection } from './domain.js';
 
 export const STORAGE_KEY = 'cycle.diary.v1';
 export const SELECTION_KEY = 'cycle.selection.v1';
@@ -41,9 +42,9 @@ export function loadDocument(storage) {
   try {
     source = storage.getItem(STORAGE_KEY);
     // Legacy pretty JSON is supported by normalized size, without rewriting it.
-    return { document: source === null ? createDemo() : parseDocument(source), source, error: null };
+    return { document: source === null ? createPersonalProgram() : parseDocument(source), source, error: null };
   } catch (error) {
-    return { document: createDemo(), source, raw: source, error: `Сохранённый дневник недоступен: ${error.message} Исходная запись не изменена. Автосохранение приостановлено; изменения доступны в экспорте.`, recovery: true };
+    return { document: createPersonalProgram(), source, raw: source, error: `Сохранённый дневник недоступен: ${error.message} Исходная запись не изменена. Автосохранение приостановлено; изменения доступны в экспорте.`, recovery: true };
   }
 }
 async function writePayload(storage, text, options) {

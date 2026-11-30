@@ -105,9 +105,9 @@ function validateNumber(value, kind, path) {
 
 export function validateDocument(document) {
   const ids = new Set();
-  function shape(value, keys, path) {
+  function shape(value, keys, path, optional = []) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) fail(`${path}: ожидается объект.`);
-    if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !keys.includes(key))) fail(`${path}: неверные поля.`);
+    if (Object.keys(value).length < keys.length || keys.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) fail(`${path}: неверные поля.`);
   }
   function text(value, max, path) {
     if (typeof value !== 'string' || !value.trim() || value.length > max) fail(`${path}: нужен текст длиной 1–${max} символов.`);
@@ -135,21 +135,33 @@ export function validateDocument(document) {
       list(week.sessions, LIMITS.sessions, `${wp}, тренировки`);
       for (const [si, session] of week.sessions.entries()) {
         const sp = `${wp}, тренировка ${si + 1}`;
-        shape(session, ['id', 'day', 'name', 'load', 'exercises'], sp); id(session.id, sp); text(session.name, 120, sp);
+        shape(session, ['id', 'day', 'name', 'load', 'exercises'], sp, ['notes']);
+        if (Object.hasOwn(session, 'notes')) text(session.notes, 4000, `${sp}, заметки`);
+        id(session.id, sp); text(session.name, 120, sp);
         if (!Number.isInteger(session.day) || session.day < 0 || session.day > 6) fail(`${sp}: неверный день.`);
         if (typeof session.load !== 'string' || !Object.hasOwn(LOADS, session.load)) fail(`${sp}: неверная нагрузка.`);
         list(session.exercises, LIMITS.exercises, `${sp}, упражнения`);
         for (const [ei, exercise] of session.exercises.entries()) {
           const ep = `${sp}, упражнение ${ei + 1}`;
-          shape(exercise, ['id', 'name', 'groups', 'sets'], ep); id(exercise.id, ep); text(exercise.name, 120, ep);
+          shape(exercise, ['id', 'name', 'groups', 'sets'], ep, ['notes', 'weightMode']);
+          if (Object.hasOwn(exercise, 'notes')) text(exercise.notes, 4000, `${ep}, заметки`);
+          if (Object.hasOwn(exercise, 'weightMode') && !['external', 'additional', 'assistance', 'bodyweight'].includes(exercise.weightMode)) fail(`${ep}: неверный способ учёта веса.`);
+          id(exercise.id, ep); text(exercise.name, 120, ep);
           list(exercise.groups, LIMITS.groups, `${ep}, мышцы`);
           exercise.groups.forEach(group => text(group, 40, `${ep}, группа`));
           if (new Set(exercise.groups).size !== exercise.groups.length) fail(`${ep}: группы мышц повторяются.`);
           list(exercise.sets, LIMITS.sets, `${ep}, подходы`);
           for (const [index, set] of exercise.sets.entries()) {
             const p = `${ep}, подход ${index + 1}`;
-            shape(set, ['id', 'plan', 'actual'], p); id(set.id, p);
-            shape(set.plan, ['reps', 'kg'], `${p}, план`);
+            shape(set, ['id', 'plan', 'actual'], p, ['kind', 'sourceLabel']);
+            if (Object.hasOwn(set, 'kind') && !['working', 'warmup', 'unclassified'].includes(set.kind)) fail(`${p}: неверный вид подхода.`);
+            if (Object.hasOwn(set, 'sourceLabel')) text(set.sourceLabel, 40, `${p}, метка источника`);
+            id(set.id, p);
+            shape(set.plan, ['reps', 'kg'], `${p}, план`, ['repsMax']);
+            if (Object.hasOwn(set.plan, 'repsMax')) {
+              validateNumber(set.plan.repsMax, 'reps', `${p}, максимум повторений`);
+              if (set.plan.repsMax !== null && (set.plan.reps === null || set.plan.repsMax < set.plan.reps)) fail(`${p}: максимум повторений меньше минимума.`);
+            }
             shape(set.actual, ['reps', 'kg', 'rpe'], `${p}, факт`);
             for (const kind of ['reps', 'kg']) {
               validateNumber(set.plan[kind], kind, `${p}, план`);
@@ -170,20 +182,44 @@ export function validateDocument(document) {
   return document;
 }
 
-export function isPlanned(set) { return set.plan.reps !== null && set.plan.reps > 0 && set.plan.kg !== null; }
-export function isCompleted(set) { return set.actual.reps !== null && set.actual.reps > 0 && set.actual.kg !== null; }
+export function isPlanned(set) { return (set.kind === undefined || set.kind === 'working') && set.plan.reps !== null && set.plan.reps > 0 && set.plan.kg !== null; }
+export function isCompleted(set) { return (set.kind === undefined || set.kind === 'working') && set.actual.reps !== null && set.actual.reps > 0 && set.actual.kg !== null; }
 export function weekSummary(week) {
   const groups = new Map();
   let planned = 0, completed = 0, planVolume = 0, actualVolume = 0;
   for (const session of week?.sessions ?? []) for (const exercise of session.exercises) for (const set of exercise.sets) {
     const p = isPlanned(set) ? 1 : 0, a = isCompleted(set) ? 1 : 0;
     planned += p; completed += a;
-    if (p) planVolume += set.plan.reps * set.plan.kg;
-    if (a) actualVolume += set.actual.reps * set.actual.kg;
+    if (p && exercise.weightMode !== 'assistance') planVolume += set.plan.reps * set.plan.kg;
+    if (a && exercise.weightMode !== 'assistance') actualVolume += set.actual.reps * set.actual.kg;
     for (const group of exercise.groups) {
       const item = groups.get(group) ?? { name: group, planned: 0, completed: 0 };
       item.planned += p; item.completed += a; groups.set(group, item);
     }
   }
   return { planned, completed, planVolume, actualVolume, groups: [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru')) };
+}
+
+// Add imported cycles without changing any existing records. Always regenerate IDs
+// so the same backup can be added safely even when it came from this diary.
+export function appendDocument(current, imported) {
+  validateDocument(imported);
+  return editDocument(current, next => {
+    const cycles = structuredClone(imported.cycles);
+    for (const cycle of cycles) {
+      cycle.id = uid();
+      for (const week of cycle.weeks) {
+        week.id = uid();
+        for (const session of week.sessions) {
+          session.id = uid();
+          for (const exercise of session.exercises) {
+            exercise.id = uid();
+            for (const set of exercise.sets) set.id = uid();
+          }
+        }
+      }
+    }
+    next.cycles.push(...cycles);
+    if (cycles.length) Object.assign(next.selection, { cycleId: cycles[0].id, weekId: cycles[0].weeks[0]?.id ?? null, sessionId: cycles[0].weeks[0]?.sessions[0]?.id ?? null, view: 'workout' });
+  });
 }
