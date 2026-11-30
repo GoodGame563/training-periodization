@@ -1,3 +1,4 @@
+import { validateLogbook } from './logbook-schema.js';
 export const VERSION = 1;
 export const DAYS = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
 export const SHORT_DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -120,7 +121,8 @@ export function validateDocument(document) {
   function list(value, max, path) {
     if (!Array.isArray(value) || value.length > max) fail(`${path}: ожидается список, максимум ${max}.`);
   }
-  shape(document, ['version', 'cycles', 'selection'], 'Дневник');
+  shape(document, ['version', 'cycles', 'selection'], 'Дневник', ['logbook']);
+  const legacyExerciseIds = new Set();
   if (document.version !== VERSION) fail('Неизвестная версия файла. Поддерживается версия 1.');
   list(document.cycles, LIMITS.cycles, 'Циклы');
   for (const [ci, cycle] of document.cycles.entries()) {
@@ -146,7 +148,7 @@ export function validateDocument(document) {
           shape(exercise, ['id', 'name', 'groups', 'sets'], ep, ['notes', 'weightMode']);
           if (Object.hasOwn(exercise, 'notes')) text(exercise.notes, 4000, `${ep}, заметки`);
           if (Object.hasOwn(exercise, 'weightMode') && !['external', 'additional', 'assistance', 'bodyweight'].includes(exercise.weightMode)) fail(`${ep}: неверный способ учёта веса.`);
-          id(exercise.id, ep); text(exercise.name, 120, ep);
+          id(exercise.id, ep); legacyExerciseIds.add(exercise.id); text(exercise.name, 120, ep);
           list(exercise.groups, LIMITS.groups, `${ep}, мышцы`);
           exercise.groups.forEach(group => text(group, 40, `${ep}, группа`));
           if (new Set(exercise.groups).size !== exercise.groups.length) fail(`${ep}: группы мышц повторяются.`);
@@ -173,6 +175,7 @@ export function validateDocument(document) {
       }
     }
   }
+  if (Object.hasOwn(document, 'logbook')) validateLogbook(document.logbook, ids, legacyExerciseIds);
   shape(document.selection, ['cycleId', 'weekId', 'sessionId', 'view'], 'Выбор');
   if (!['workout', 'plan', 'history', 'backup'].includes(document.selection.view)) fail('Неверное представление.');
   const { cycle, week, session } = context(document);
@@ -204,6 +207,7 @@ export function weekSummary(week) {
 // so the same backup can be added safely even when it came from this diary.
 export function appendDocument(current, imported) {
   validateDocument(imported);
+  if (imported.logbook) fail('Для дневника с журналом используйте импорт с сохранением журнала.');
   return editDocument(current, next => {
     const cycles = structuredClone(imported.cycles);
     for (const cycle of cycles) {
