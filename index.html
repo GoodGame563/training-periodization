@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f4f6fa">
+    <meta name="description" content="Локальный дневник тренировок: циклы, недели, план и факт подходов.">
+    <title>Цикл — дневник тренировок</title>
+    <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="./assets/app.css">
+    <script type="module" src="./src/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">К записям</a>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Навигация">
+        <a class="brand desktop-brand" href="./" aria-label="Цикл — дневник тренировок"><span class="brand-mark" aria-hidden="true">ц</span>Цикл</a>
+        <nav id="navigation" class="navigation" aria-label="Разделы дневника"></nav>
+        <div class="sidebar-note">Ваш дневник — на этом устройстве<br>Без аккаунта и синхронизации</div>
+      </aside>
+      <div class="app-body">
+        <header class="topbar">
+          <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">ц</span>Цикл</a>
+          <span id="save-status" class="save-status" role="status" aria-live="polite"></span>
+        </header>
+        <div id="storage-alert" class="storage-alert" role="alert" hidden></div>
+        <main id="main" tabindex="-1"></main>
+        <footer class="footer">Записи хранятся в этом браузере · Сделайте резервную копию</footer>
+      </div>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <noscript>Для дневника нужен JavaScript. Включите его в настройках браузера.</noscript>
+  </body>
+</html>
