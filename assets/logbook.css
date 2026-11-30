@@ -75,10 +75,10 @@ h2, h3 { font-weight: 500; }
 .program-dialog { display: flex; flex-direction: column; gap: 16px; }
 .program-dialog > p { font-size: 14px; }
 .target-rows { display: flex; flex-direction: column; gap: 12px; }
-.target-row { display: grid; grid-template-columns: 16px repeat(3, minmax(0, 1fr)) 32px; gap: 8px; align-items: center; }
+.target-row { display: grid; grid-template-columns: 16px repeat(3, minmax(0, 1fr)) 44px; gap: 8px; align-items: center; }
 .target-row .field { font-size: 12px; gap: 4px; }
 .target-row input { padding: 8px 2px; text-align: center; }
-.target-row .icon-button { width: 32px; min-width: 32px; }
+.target-row .icon-button { width: 44px; min-width: 44px; min-height: 44px; }
 .archive-link { margin-top: -12px; margin-bottom: 20px; }
 .history-explainer { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
 .logbook-history { padding: 8px 16px; margin-bottom: 16px; }
