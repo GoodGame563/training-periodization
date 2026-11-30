@@ -30,3 +30,13 @@ test('previous result text keeps assistance, added weight, unknown kg and unknow
   assert.equal(resultLabel(set({ reps: 8, kg: 0 }), 'bodyweight'), '0 кг доп. × 8');
   assert.equal(workoutDate({ finishedAt: null }), 'Дата неизвестна · архив');
 });
+
+test('partially recorded reps never restore a suggested weight after serialization', () => {
+  for (const reps of [12, 0]) {
+    const partial = JSON.parse(JSON.stringify(set({ reps, kg: null })));
+    assert.equal(suggestedWeight(partial), null);
+    assert.equal(partial.actual.reps, reps);
+  }
+  assert.equal(suggestedWeight(set()), 22.5);
+  assert.equal(suggestedWeight(set({ reps: 12, kg: 0 })), 0);
+});

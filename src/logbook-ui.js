@@ -11,7 +11,8 @@ const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const format = value => value === null || value === undefined ? '—' : number.format(value);
 export const workoutDate = workout => workout.finishedAt ? compactDate.format(new Date(workout.finishedAt)) : 'Дата неизвестна · архив';
 export const resultLabel = (set, mode = 'external') => `${format(set.actual.kg)} ${shortModes[mode]} × ${format(set.actual.reps)}`;
-export const suggestedWeight = set => set.actual.kg ?? set.suggestedKg ?? set.plan.kg;
+// Once reps are recorded, a missing actual weight is a visible partial result.
+export const suggestedWeight = set => set.actual.reps !== null ? set.actual.kg : set.actual.kg ?? set.suggestedKg ?? set.plan.kg;
 export function draftInputPatch(kind, text, visibleKg) {
   const value = parseNumber(text, kind);
   return kind === 'reps' && value !== null ? { reps: value, kg: parseNumber(visibleKg, 'kg') } : { [kind]: value };
