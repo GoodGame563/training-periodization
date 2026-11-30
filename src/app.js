@@ -1,3 +1,4 @@
+import { mutateArchive } from './archive-ui.js';
 import { createLogbookUI } from './logbook-ui.js';
 import { createPersonalProgram } from './personal-program.js';
 import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted, appendDocument } from './domain.js';
@@ -115,6 +116,8 @@ function commit(operation, redraw = true) {
   if (redraw) render(); else { updateLiveCounts(); logbook.updateProgress(); }
   return true;
 }
+// Archive deletion and its reference cleanup are validated and saved atomically.
+function commitArchive(operation) { return commit(document => mutateArchive(document, operation)); }
 function navigate(operation) {
   try { diary = editDocument(diary, operation); }
   catch (error) { showNotice(error.message); return false; }
@@ -211,17 +214,17 @@ function renderPlanTools() {
     body.append(editableText('week-name', 'Название недели', week.name, value => commit(document => { currentIn(document).week.name = value; }, false)));
     body.append(el('div', { class: 'actions' }, button('Копировать план недели', () => commit(document => {
       const { cycle, week } = currentIn(document); const next = cloneWeekPlan(week, `Неделя ${cycle.weeks.length + 1}`); cycle.weeks.push(next); document.selection.weekId = next.id; document.selection.sessionId = null;
-    }), 'button secondary', { disabled: cycle.weeks.length >= LIMITS.weeks }), button('Удалить неделю', () => confirmAction('Удалить выбранную неделю?', `«${week.name}» и её записи будут удалены только из этого цикла.`, () => commit(document => { const { cycle, week } = currentIn(document); cycle.weeks = cycle.weeks.filter(item => item.id !== week.id); })), 'text-button danger')));
+    }), 'button secondary', { disabled: cycle.weeks.length >= LIMITS.weeks }), button('Удалить неделю', () => confirmAction('Удалить выбранную неделю?', `«${week.name}» и её записи будут удалены только из этого цикла.`, () => commitArchive(document => { const { cycle, week } = currentIn(document); cycle.weeks = cycle.weeks.filter(item => item.id !== week.id); })), 'text-button danger')));
     body.append(el('p', { class: 'field-help' }, 'Копируется только план. Факт новой недели будет пустым.'));
   }
   if (session) {
     body.append(el('hr'), editableText('session-name', 'Название тренировки', session.name, value => commit(document => { currentIn(document).session.name = value; }, false)));
     const day = el('select', { id: 'session-day', onchange: event => commit(document => { currentIn(document).session.day = Number(event.target.value); }, false) }, options(DAYS.map((label, index) => [String(index), label]), String(session.day)));
     const load = el('select', { id: 'load-select', onchange: event => { commit(document => { currentIn(document).session.load = event.target.value; }, false); const tag = $('#session-load'); if (tag) { tag.textContent = LOADS[event.target.value]; tag.className = `load-label ${event.target.value}`; } } }, options(Object.entries(LOADS), session.load));
-    body.append(el('div', { class: 'two-fields' }, field('День', day), field('Нагрузка', load)), button('Удалить тренировку', () => confirmAction('Удалить тренировку?', `«${session.name}» и её подходы будут удалены только из выбранной недели.`, () => commit(document => { const { week, session } = currentIn(document); week.sessions = week.sessions.filter(item => item.id !== session.id); })), 'text-button danger'));
+    body.append(el('div', { class: 'two-fields' }, field('День', day), field('Нагрузка', load)), button('Удалить тренировку', () => confirmAction('Удалить тренировку?', `«${session.name}» и её подходы будут удалены только из выбранной недели.`, () => commitArchive(document => { const { week, session } = currentIn(document); week.sessions = week.sessions.filter(item => item.id !== session.id); })), 'text-button danger'));
   }
   if (week) body.append(button('+ Тренировка', () => commit(document => { const { week } = currentIn(document); const session = createSession(); week.sessions.push(session); document.selection.sessionId = session.id; }), 'button secondary', { disabled: week.sessions.length >= LIMITS.sessions }));
-  body.append(el('hr'), button('Удалить цикл', () => confirmAction('Удалить цикл целиком?', `Все недели цикла «${cycle.name}» будут удалены. Остальные циклы сохранятся.`, () => commit(document => { const { cycle } = currentIn(document); document.cycles = document.cycles.filter(item => item.id !== cycle.id); })), 'text-button danger'));
+  body.append(el('hr'), button('Удалить цикл', () => confirmAction('Удалить цикл целиком?', `Все недели цикла «${cycle.name}» будут удалены. Остальные циклы сохранятся.`, () => commitArchive(document => { const { cycle } = currentIn(document); document.cycles = document.cycles.filter(item => item.id !== cycle.id); })), 'text-button danger'));
   return tools;
 }
 
@@ -266,7 +269,7 @@ function renderExercise(exercise, index) {
   const settings = el('details', { class: 'exercise-settings' }, el('summary', {}, 'Название и мышцы'), el('div', { class: 'settings-body' }, field('Как учитывать вес', weightMode),
     editableText(`${exercise.id}-name`, 'Упражнение', exercise.name, value => { commit(document => { currentIn(document).session.exercises.find(item => item.id === exercise.id).name = value; }, false); card.querySelector('h3').textContent = value; }),
     editableText(`${exercise.id}-groups`, 'Группы мышц через запятую', exercise.groups.join(', '), value => { commit(document => { currentIn(document).session.exercises.find(item => item.id === exercise.id).groups = value; }, false); card.querySelector('.muscles').textContent = value.length ? value.join(' · ') : 'Группы мышц не назначены'; }, { max: 500, groups: true, help: `Например: ${GROUPS.slice(0, 4).join(', ')}. Можно указать свои.` }),
-    button('Удалить упражнение', () => confirmAction('Удалить упражнение?', `«${exercise.name}» и его подходы будут удалены только из выбранной тренировки.`, () => commit(document => { const { session } = currentIn(document); session.exercises = session.exercises.filter(item => item.id !== exercise.id); })), 'text-button danger')));
+    button('Удалить упражнение', () => confirmAction('Удалить упражнение?', `«${exercise.name}» и его подходы будут удалены только из выбранной тренировки.`, () => commitArchive(document => { const { session } = currentIn(document); session.exercises = session.exercises.filter(item => item.id !== exercise.id); })), 'text-button danger')));
   const weightLabels = { external: 'Рабочий вес', additional: 'Дополнительный вес · +кг', assistance: 'Помощь тренажёра · кг помощи (не поднятый вес)', bodyweight: 'Собственный вес · 0 кг дополнительного веса' };
   if (exercise.weightMode || exercise.notes) card.append(el('p', { class: 'method-note' }, [weightLabels[exercise.weightMode], exercise.notes].filter(Boolean).join('. ')));
   card.append(settings, el('div', { class: 'sets-list' }, exercise.sets.map((set, index) => renderSet(exercise, set, index))), button('+ Подход', () => {
