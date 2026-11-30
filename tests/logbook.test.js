@@ -157,3 +157,14 @@ test('L5: stale writer, quota and recovery preserve original bytes with a logboo
   assert.throws(() => prepareImportCandidate(loaded.document, first, { additive: true, recovery: true }), /Добавление недоступно/);
   assert.equal(loaded.raw, corrupt);
 });
+
+
+test('L3/L4: reimporting a known legacy source uses established identity after a program rename', () => {
+  let legacy = archive(createPersonalProgram(), 'light', 'Подтягивания в Гравитроне', [['working', 12, 27]], 'assistance');
+  let current = editLogbook(legacy, book => { book.templates[0].exercises.find(e => e.name === 'Подтягивания').name = 'Моё новое название'; });
+  const id = current.logbook.templates[0].exercises.find(e => e.name === 'Моё новое название').id;
+  const merged = mergeLogbookDiary(current, legacy);
+  const importedSession = merged.cycles.at(-1).weeks[0].sessions.at(-1);
+  assert.equal(merged.logbook.links.find(link => link.legacyExerciseId === importedSession.exercises[0].id).exerciseId, id);
+  assert.equal(previousExercise(merged, 'light', id).sets[0].actual.reps, 12);
+});

@@ -155,7 +155,15 @@ export function mergeLogbookDiary(current, imported) {
     };
     book.records.push(...incoming.records.map(remap));
     if (incoming.draft) book.draft = remap(incoming.draft);
-  } else book.links.push(...matchLinks(addedDocument, book.templates));
+  } else {
+    const known = new Map(book.links.map(link => [link.legacyExerciseId, link.exerciseId]));
+    const matched = new Map(matchLinks(addedDocument, book.templates).map(link => [link.legacyExerciseId, link.exerciseId]));
+    for (const source of sourceExercises) {
+      const addedId = legacyIds.get(source.id);
+      const exerciseId = known.get(source.id) ?? matched.get(addedId);
+      if (exerciseId) book.links.push({ legacyExerciseId: addedId, exerciseId });
+    }
+  }
   result.logbook = book;
   return editDocument(result, () => {});
 }
