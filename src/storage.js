@@ -1,5 +1,5 @@
 import { createPersonalProgram } from './personal-program.js';
-import { validateDocument, editDocument, normalizeSelection } from './domain.js';
+import { validateDocument, editDocument, normalizeSelection, appendDocument } from './domain.js';
 
 export const STORAGE_KEY = 'cycle.diary.v1';
 export const SELECTION_KEY = 'cycle.selection.v1';
@@ -36,6 +36,14 @@ function parseDocument(text) {
 export function prepareImport(text) {
   if (typeof text !== 'string' || bytes(text) > MAX_FILE_BYTES) throw sizeError();
   return parseDocument(text);
+}
+// Recovery shows an exportable fallback draft, not the unreadable stored diary.
+// An additive import must never write that fallback over the original bytes.
+export function prepareImportCandidate(current, imported, { additive = true, recovery = false } = {}) {
+  if (additive && recovery) throw new Error('Добавление недоступно: сохранённый дневник не удалось прочитать. Сначала скачайте исходную запись. Для осознанной замены выберите режим «Заменить весь дневник».');
+  const candidate = additive ? appendDocument(current, imported) : structuredClone(imported);
+  serializeDocument(candidate);
+  return candidate;
 }
 export function loadDocument(storage) {
   let source = null;

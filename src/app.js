@@ -1,6 +1,6 @@
 import { createPersonalProgram } from './personal-program.js';
 import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted, appendDocument } from './domain.js';
-import { MAX_FILE_BYTES, createSnapshot, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport } from './storage.js';
+import { MAX_FILE_BYTES, createSnapshot, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport, prepareImportCandidate } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
 const storage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
@@ -222,7 +222,7 @@ function renderPlanTools() {
 function numericField(exerciseId, setId, side, kind, value, index) {
   const id = `${setId}-${side}-${kind}`;
   const labels = { reps: 'Повт.', repsMax: 'До повт.', kg: 'кг', rpe: 'RPE' };
-  const input = el('input', { id, value: value === null ? '' : String(value).replace('.', ','), type: 'text', inputmode: kind === 'reps' ? 'numeric' : 'decimal', autocomplete: 'off', placeholder: '—', 'aria-label': `${side === 'plan' ? 'План' : 'Факт'}, ${labels[kind]}, подход ${index + 1}`, 'data-side': side, 'data-kind': kind });
+  const input = el('input', { id, value: value === null ? '' : String(value).replace('.', ','), type: 'text', inputmode: ['reps', 'repsMax'].includes(kind) ? 'numeric' : 'decimal', autocomplete: 'off', placeholder: '—', 'aria-label': `${side === 'plan' ? 'План' : 'Факт'}, ${labels[kind]}, подход ${index + 1}`, 'data-side': side, 'data-kind': kind });
   const error = el('span', { id: `${id}-error`, class: 'field-error' }); input.setAttribute('aria-describedby', error.id);
   input.addEventListener('input', () => {
     try {
@@ -230,7 +230,9 @@ function numericField(exerciseId, setId, side, kind, value, index) {
       input.removeAttribute('aria-invalid'); input.setCustomValidity(''); error.textContent = '';
       const saved = commit(document => {
         const exercise = currentIn(document).session.exercises.find(item => item.id === exerciseId);
-        exercise.sets.find(item => item.id === setId)[side][kind] = value;
+        const set = exercise.sets.find(item => item.id === setId);
+        if (side === 'plan' && kind === 'repsMax' && value === null) delete set.plan.repsMax;
+        else set[side][kind] = value;
       }, false);
       if (!saved) throw new Error('Значение не принято. Проверьте диапазон повторений.');
       const set = context(diary).session.exercises.find(item => item.id === exerciseId).sets.find(item => item.id === setId);
@@ -242,7 +244,7 @@ function numericField(exerciseId, setId, side, kind, value, index) {
   return el('div', { class: 'number-field' }, field(labels[kind], input), error);
 }
 function renderSet(exercise, set, index) {
-  const valueGroup = side => el('fieldset', { class: `set-group ${side}` }, el('legend', {}, side === 'plan' ? 'План' : 'Факт'), el('div', { class: 'pair' }, numericField(exercise.id, set.id, side, 'reps', set[side].reps, index), numericField(exercise.id, set.id, side, 'kg', set[side].kg, index)), side === 'plan' && Object.hasOwn(set.plan, 'repsMax') ? numericField(exercise.id, set.id, side, 'repsMax', set.plan.repsMax, index) : null);
+  const valueGroup = side => el('fieldset', { class: `set-group ${side}` }, el('legend', {}, side === 'plan' ? 'План' : 'Факт'), el('div', { class: 'pair' }, numericField(exercise.id, set.id, side, 'reps', set[side].reps, index), numericField(exercise.id, set.id, side, 'kg', set[side].kg, index)), side === 'plan' ? numericField(exercise.id, set.id, side, 'repsMax', set.plan.repsMax ?? null, index) : null);
   return el('div', { class: `set-entry${isCompleted(set) ? ' completed' : ''}`, 'data-set-id': set.id },
     el('div', { class: 'set-top' }, el('span', { class: 'set-number' }, `${set.kind === 'warmup' ? 'Разминка' : set.kind === 'unclassified' ? 'Тип не уточнён' : 'Подход'} ${set.sourceLabel ?? index + 1}`), button('×', () => confirmAction('Удалить подход?', `Подход ${index + 1} с планом и фактом будет удалён из «${exercise.name}».`, () => commit(document => {
       const selected = currentIn(document).session.exercises.find(item => item.id === exercise.id); selected.sets = selected.sets.filter(item => item.id !== set.id);
@@ -353,8 +355,7 @@ function renderBackup() {
       if (file.size > MAX_FILE_BYTES) throw new Error('Файл должен быть не больше 5 МБ.');
       const imported = prepareImport(await file.text());
       const additive = mode.value === 'add';
-      const candidate = additive ? appendDocument(diary, imported) : imported;
-      serializeDocument(candidate);
+      const candidate = prepareImportCandidate(diary, imported, { additive, recovery });
       const weeks = candidate.cycles.reduce((sum, item) => sum + item.weeks.length, 0);
       showDialog(additive ? 'Добавить циклы из файла?' : 'Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}». После импорта циклов: ${candidate.cycles.length}, недель: ${weeks}.`), el('p', { class: 'dialog-copy' }, additive ? 'Текущие циклы, план и факты сохранятся. Циклы файла добавятся отдельно с новыми ID.' : 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), additive ? 'Добавить циклы' : 'Заменить дневник', (form, dialog) => withLockedDialog(form, dialog, async () => {
         try {

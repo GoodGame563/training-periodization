@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemo, appendDocument, createExercise, createSet, validateDocument, weekSummary, cloneWeekPlan } from '../src/domain.js';
+import { createDemo, appendDocument, createExercise, createSet, validateDocument, weekSummary, cloneWeekPlan, editDocument } from '../src/domain.js';
+import { navigationHistory } from './helpers/large-history.js';
 import { createPersonalProgram } from '../src/personal-program.js';
-import { loadDocument, serializeDocument, prepareImport, createStorageClient, STORAGE_KEY } from '../src/storage.js';
+import { loadDocument, serializeDocument, prepareImport, createStorageClient, prepareImportCandidate } from '../src/storage.js';
 
 // Program values are the owner's explicit requested plan, never recorded logs.
 test('personal preset preserves exact exercise/set counts, ranges, weights and empty facts', () => {
@@ -88,4 +89,35 @@ test('additive save quota/conflict failures leave prior saved document intact', 
   assert.equal(raw, serializeDocument(existing));
   raw = serializeDocument(createDemo());
   await assert.rejects(client.replace(existing, merged, true), /другой вкладке/);
+});
+
+test('recovery blocks additive import for malformed, unsupported and oversized original bytes', () => {
+  const oversized = navigationHistory(true);
+  oversized.cycles[0].weeks[0].sessions[0].notes = 'x';
+  const originals = ['{unreadable JSON', JSON.stringify({ ...createDemo(), version: 99 }), JSON.stringify(oversized)];
+  for (const original of originals) {
+    let raw = original; let writes = 0;
+    const storage = { getItem: () => raw, setItem: (_key, value) => { writes++; raw = value; } };
+    const loaded = loadDocument(storage);
+    assert.equal(loaded.recovery, true);
+    assert.equal(loaded.raw, original);
+    assert.throws(() => prepareImportCandidate(loaded.document, createPersonalProgram(), { additive: true, recovery: loaded.recovery }), /Добавление недоступно/);
+    assert.equal(raw, original); assert.equal(writes, 0);
+    // Only the explicit full-replacement mode can prepare a replacement.
+    const replacement = prepareImportCandidate(loaded.document, createPersonalProgram(), { additive: false, recovery: true });
+    validateDocument(replacement);
+    assert.equal(raw, original); assert.equal(writes, 0);
+  }
+});
+
+test('optional upper rep bound can be added/cleared on legacy sets; oversized combined import is atomic', () => {
+  const old = createDemo(); const before = serializeDocument(old);
+  assert.equal(Object.hasOwn(old.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].plan, 'repsMax'), false);
+  const ranged = editDocument(old, next => { next.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].plan.repsMax = 20; });
+  assert.equal(ranged.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].plan.repsMax, 20);
+  const cleared = editDocument(ranged, next => { delete next.cycles[0].weeks[0].sessions[0].exercises[0].sets[0].plan.repsMax; });
+  assert.equal(serializeDocument(cleared), before);
+  const full = navigationHistory(true); const fullBefore = serializeDocument(full);
+  assert.throws(() => prepareImportCandidate(full, createPersonalProgram()), /5 242 880/);
+  assert.equal(serializeDocument(full), fullBefore);
 });
