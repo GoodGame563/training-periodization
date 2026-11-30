@@ -1,13 +1,20 @@
 import { DAYS, SHORT_DAYS, LOADS, GROUPS, LIMITS, createCycle, createWeek, createSession, createExercise, createSet, cloneWeekPlan, context, editDocument, parseNumber, weekSummary, isCompleted } from './domain.js';
-import { MAX_FILE_BYTES, loadDocument, saveDocument, serializeDocument, prepareImport, replaceDocument } from './storage.js';
+import { MAX_FILE_BYTES, createStorageClient, StorageConflictError, saveSelection, restoreSelection, serializeDocument, prepareImport } from './storage.js';
 
 const $ = selector => document.querySelector(selector);
 const storage = { getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value) };
-const loaded = loadDocument(storage);
-let diary = loaded.document;
+const selectionStorage = { getItem: key => sessionStorage.getItem(key), setItem: (key, value) => sessionStorage.setItem(key, value) };
+const storageClient = createStorageClient(storage);
+const loaded = storageClient.loaded;
+let diary = restoreSelection(selectionStorage, loaded.document);
 let storageError = loaded.error;
 let recovery = Boolean(loaded.recovery);
 let originalRaw = loaded.raw;
+let conflict = false;
+let editVersion = 0;
+let pendingWrites = 0;
+let dirty = false;
+let hasSaved = loaded.source !== null && !recovery;
 let noticeTimer;
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const format = value => value === null ? '—' : number.format(value);
@@ -49,36 +56,62 @@ function download(text, filename, type = 'application/json') {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function exportDiary() {
-  download(serializeDocument(diary), `cycle-backup-${new Date().toISOString().slice(0, 10)}.json`);
-  showNotice('Резервная копия подготовлена');
+  try {
+    download(serializeDocument(diary), `cycle-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    showNotice('Резервная копия подготовлена');
+  } catch (error) { showNotice(error.message); }
 }
 function updateStorageUI() {
   const status = $('#save-status');
-  status.textContent = storageError ? 'Не сохранено' : 'Сохранено на устройстве'; status.classList.toggle('error-text', Boolean(storageError));
+  status.textContent = storageError ? 'Не сохранено' : pendingWrites ? 'Сохранение…' : dirty ? 'Черновик в памяти' : hasSaved ? 'Сохранено на устройстве' : 'Готово к записи'; status.classList.toggle('error-text', Boolean(storageError));
   const alert = $('#storage-alert'); alert.replaceChildren(); alert.hidden = !storageError;
   if (!storageError) return;
-  alert.append(el('div', {}, el('strong', {}, recovery ? 'Автосохранение приостановлено' : 'Не удалось сохранить изменения'), el('p', {}, storageError)), el('div', { class: 'actions' }, button('Экспорт текущих записей', exportDiary, 'button small'), button('Повторить сохранение', () => {
+  alert.append(el('div', {}, el('strong', {}, conflict ? 'Конфликт с другой вкладкой' : recovery ? 'Автосохранение приостановлено' : 'Не удалось сохранить изменения'), el('p', {}, storageError)), el('div', { class: 'actions' }, button('Экспорт текущих записей', exportDiary, 'button small'), conflict ? button('Перечитать сохранённые записи', () => showDialog('Перечитать сохранённый дневник?', el('p', { class: 'dialog-copy' }, 'Черновик этой вкладки будет заменён сохранённой версией. Сначала экспортируйте его, если хотите оставить свои правки.'), 'Перечитать записи', (form, dialog) => withLockedDialog(form, dialog, async () => {
+    const result = await storageClient.reload();
+    diary = restoreSelection(selectionStorage, result.document);
+    recovery = Boolean(result.recovery); originalRaw = result.raw; storageError = result.error;
+    conflict = false; dirty = false; hasSaved = result.source !== null && !recovery;
+    dialog.close(); render();
+  })), 'button small secondary') : button('Повторить сохранение', () => {
     const retry = () => { recovery = false; persist(); };
     if (recovery) confirmAction('Сохранить текущий дневник?', 'Это заменит недоступную запись в браузере текущими данными. Сначала можно скачать исходную запись.', retry, 'Сохранить и заменить'); else retry();
   }, 'button small secondary')));
   if (typeof originalRaw === 'string') alert.append(button('Скачать исходную запись', () => download(originalRaw, 'cycle-recovery-original.json'), 'text-button'));
 }
-function persist() {
+async function persist() {
   if (recovery) { updateStorageUI(); return; }
-  try { saveDocument(storage, diary); storageError = null; }
-  catch (error) { storageError = `Записи остаются в открытом приложении. Скачайте копию перед закрытием. Причина: ${error.message}`; }
+  const version = editVersion;
+  pendingWrites++;
+  updateStorageUI();
+  try {
+    await storageClient.save(diary);
+    hasSaved = true;
+    if (version === editVersion) { dirty = false; storageError = null; }
+  } catch (error) {
+    conflict = error instanceof StorageConflictError;
+    storageError = `Записи остаются в открытом приложении. Скачайте копию перед закрытием. Причина: ${error.message}`;
+  } finally { pendingWrites--; }
   updateStorageUI();
 }
 function commit(operation, redraw = true) {
-  try { diary = editDocument(diary, operation); }
+  try { const next = editDocument(diary, operation); serializeDocument(next); diary = next; }
   catch (error) { showNotice(error.message); return false; }
+  editVersion++; dirty = true;
+  saveSelection(selectionStorage, diary);
   persist();
   if (redraw) render(); else updateLiveCounts();
   return true;
 }
+function navigate(operation) {
+  try { const next = editDocument(diary, operation); serializeDocument(next); diary = next; }
+  catch (error) { showNotice(error.message); return false; }
+  saveSelection(selectionStorage, diary);
+  render();
+  return true;
+}
 function currentIn(document) { return context(document); }
 function changeView(view) {
-  commit(document => { document.selection.view = view; });
+  navigate(document => { document.selection.view = view; });
   window.scrollTo({ top: 0 }); $('#main').focus({ preventScroll: true });
 }
 function showDialog(title, content, submitLabel, submit) {
@@ -89,6 +122,18 @@ function showDialog(title, content, submitLabel, submit) {
     el('div', { class: 'dialog-actions' }, button('Отмена', cancel, 'button secondary'), el('button', { type: 'submit', class: 'button primary' }, submitLabel)));
   dialog.replaceChildren(form); dialog.showModal();
   dialog.addEventListener('close', () => { if (opener?.isConnected) opener.focus({ preventScroll: true }); }, { once: true });
+}
+async function withLockedDialog(form, dialog, operation) {
+  // A confirmed asynchronous replacement must finish before another input can
+  // create a draft from the old document. Keep cancellation available until submit.
+  const preventCancel = event => event.preventDefault();
+  dialog.addEventListener('cancel', preventCancel);
+  form.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  try { await operation(); }
+  finally {
+    dialog.removeEventListener('cancel', preventCancel);
+    form.querySelectorAll('button').forEach(button => { button.disabled = false; });
+  }
 }
 function confirmAction(title, message, action, label = 'Удалить') {
   showDialog(title, el('p', { class: 'dialog-copy' }, message), label, (_, dialog) => { dialog.close(); action(); });
@@ -127,15 +172,15 @@ function editableText(id, label, value, onChange, { max = 120, help, groups = fa
 
 function renderContext() {
   const { cycle, week, session } = context(diary);
-  const cycleSelect = el('select', { id: 'cycle-select', onchange: event => commit(document => { document.selection.cycleId = event.target.value; document.selection.weekId = null; document.selection.sessionId = null; }) }, options(diary.cycles.map(item => [item.id, item.name]), cycle?.id));
+  const cycleSelect = el('select', { id: 'cycle-select', onchange: event => navigate(document => { document.selection.cycleId = event.target.value; document.selection.weekId = null; document.selection.sessionId = null; }) }, options(diary.cycles.map(item => [item.id, item.name]), cycle?.id));
   const cycleRow = el('div', { class: 'cycle-row' }, field('Цикл', cycleSelect), button('+ Цикл', () => nameDialog('Новый цикл', '', 'Создать цикл', name => commit(document => { const cycle = createCycle(name); document.cycles.push(cycle); Object.assign(document.selection, { cycleId: cycle.id, weekId: null, sessionId: null }); })), 'button secondary', { disabled: diary.cycles.length >= LIMITS.cycles, 'data-testid': 'add-cycle' }));
   const block = el('section', { class: 'context-panel', 'aria-label': 'Цикл, неделя и тренировка' }, cycleRow);
   if (!cycle) return block;
-  const weeks = el('div', { class: 'week-strip', 'aria-label': 'Недели цикла' }, cycle.weeks.map((item, index) => button(el('span', {}, el('span', { class: 'week-index' }, String(index + 1).padStart(2, '0')), el('span', { class: 'week-label' }, item.name)), () => commit(document => { document.selection.weekId = item.id; document.selection.sessionId = null; }), `week-button${week?.id === item.id ? ' selected' : ''}`, { 'aria-pressed': week?.id === item.id, 'aria-label': item.name })), button('+ Неделя', () => commit(document => { const { cycle } = currentIn(document); const week = createWeek(`Неделя ${cycle.weeks.length + 1}`); cycle.weeks.push(week); document.selection.weekId = week.id; document.selection.sessionId = null; }), 'week-add', { disabled: cycle.weeks.length >= LIMITS.weeks, 'data-testid': 'add-week' }));
+  const weeks = el('div', { class: 'week-strip', 'aria-label': 'Недели цикла' }, cycle.weeks.map((item, index) => button(el('span', {}, el('span', { class: 'week-index' }, String(index + 1).padStart(2, '0')), el('span', { class: 'week-label' }, item.name)), () => navigate(document => { document.selection.weekId = item.id; document.selection.sessionId = null; }), `week-button${week?.id === item.id ? ' selected' : ''}`, { 'aria-pressed': week?.id === item.id, 'aria-label': item.name })), button('+ Неделя', () => commit(document => { const { cycle } = currentIn(document); const week = createWeek(`Неделя ${cycle.weeks.length + 1}`); cycle.weeks.push(week); document.selection.weekId = week.id; document.selection.sessionId = null; }), 'week-add', { disabled: cycle.weeks.length >= LIMITS.weeks, 'data-testid': 'add-week' }));
   block.append(weeks);
   if (cycle.demo) block.append(el('p', { class: 'demo-note' }, 'Демо · редактируемый шаблон Пн / Ср / Пт. Это пример, а не ваша личная программа.'));
   if (week) {
-    const sessionSelect = el('select', { id: 'session-select', onchange: event => commit(document => { document.selection.sessionId = event.target.value; }) }, options(week.sessions.map(item => [item.id, `${SHORT_DAYS[item.day]} · ${item.name}`]), session?.id));
+    const sessionSelect = el('select', { id: 'session-select', onchange: event => navigate(document => { document.selection.sessionId = event.target.value; }) }, options(week.sessions.map(item => [item.id, `${SHORT_DAYS[item.day]} · ${item.name}`]), session?.id));
     block.append(el('div', { class: 'session-row' }, field('Тренировка', sessionSelect), session && el('span', { class: `load-label ${session.load}`, id: 'session-load' }, LOADS[session.load])));
   }
   return block;
@@ -271,7 +316,7 @@ function renderHistory() {
     const sets = session.exercises.flatMap(item => item.sets);
     const details = el('details', { class: 'panel history-session' }, el('summary', {}, el('span', {}, `${SHORT_DAYS[session.day]} · ${session.name}`), el('span', { class: 'muted' }, `${sets.filter(isCompleted).length} / ${sets.length} с фактом`)));
     for (const exercise of session.exercises) details.append(el('div', { class: 'history-exercise' }, el('h3', {}, exercise.name), exercise.sets.map((set, index) => el('div', { class: 'history-set' }, el('span', { class: 'muted' }, `#${index + 1}`), el('span', {}, `План ${format(set.plan.reps)} × ${format(set.plan.kg)} кг`), el('span', {}, `Факт ${format(set.actual.reps)} × ${format(set.actual.kg)} кг${set.actual.rpe !== null ? ` · RPE ${format(set.actual.rpe)}` : ''}`)))));
-    details.append(button('Открыть тренировку', () => { commit(document => { document.selection.sessionId = session.id; document.selection.view = 'workout'; }); window.scrollTo({ top: 0 }); }, 'button secondary'));
+    details.append(button('Открыть тренировку', () => { navigate(document => { document.selection.sessionId = session.id; document.selection.view = 'workout'; }); window.scrollTo({ top: 0 }); }, 'button secondary'));
     history.append(details);
   }
   content.append(history); return content;
@@ -290,11 +335,11 @@ function renderBackup() {
       if (file.size > MAX_FILE_BYTES) throw new Error('Файл должен быть не больше 5 МБ.');
       const candidate = prepareImport(await file.text());
       const weeks = candidate.cycles.reduce((sum, item) => sum + item.weeks.length, 0);
-      showDialog('Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}»: циклов ${candidate.cycles.length}, недель ${weeks}.`), el('p', { class: 'dialog-copy' }, 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), 'Заменить дневник', (_, dialog) => {
+      showDialog('Заменить весь дневник?', el('div', {}, el('p', {}, `Проверен файл «${file.name}»: циклов ${candidate.cycles.length}, недель ${weeks}.`), el('p', { class: 'dialog-copy' }, 'Все текущие циклы и записи будут заменены данными из файла. Сначала скачайте резервную копию, если хотите сохранить их.'), el('ul', { class: 'import-cycles' }, candidate.cycles.slice(0, 5).map(cycle => el('li', {}, cycle.name)))), 'Заменить дневник', (form, dialog) => withLockedDialog(form, dialog, async () => {
         try {
-          diary = replaceDocument(storage, diary, candidate, true); recovery = false; storageError = null; originalRaw = null; dialog.close(); render(); showNotice('Дневник восстановлен из файла');
-        } catch (err) { dialog.close(); status.textContent = `Импорт не выполнен: ${err.message} Прежний дневник сохранён.`; }
-      });
+          diary = await storageClient.replace(diary, candidate, true); recovery = false; storageError = null; originalRaw = null; dirty = false; hasSaved = true; conflict = false; saveSelection(selectionStorage, diary); dialog.close(); render(); showNotice('Дневник восстановлен из файла');
+        } catch (err) { dialog.close(); status.textContent = `Импорт не выполнен: ${err.message} Прежний дневник сохранён.`; if (err instanceof StorageConflictError) { conflict = true; storageError = err.message; updateStorageUI(); } }
+      }));
     } catch (error) { status.textContent = `Импорт не выполнен: ${error.message} Прежний дневник сохранён.`; }
     finally { input.value = ''; }
   });
@@ -310,4 +355,3 @@ function render() {
   updateStorageUI();
 }
 render();
-if (!recovery) persist();
