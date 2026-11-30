@@ -131,6 +131,7 @@ export function createLogbookUI(api) {
     const mode = el('select', { id: 'program-weight-mode' }, WEIGHT_MODES.map(value => el('option', { value, selected: exercise.weightMode === value }, modes[value])));
     const targets = structuredClone(exercise.targets);
     const rows = el('div', { class: 'target-rows' });
+    let addTarget;
     const renderTargets = () => {
       rows.replaceChildren(...targets.map((target, i) => {
         const inputs = [['kg', 'кг'], ['reps', 'От повт.'], ['repsMax', 'До повт.']].map(([kind, label]) => {
@@ -146,9 +147,11 @@ export function createLogbookUI(api) {
         });
         return el('div', { class: 'target-row' }, el('span', { class: 'row-index' }, i + 1), ...inputs, button('×', () => { targets.splice(i, 1); renderTargets(); }, 'icon-button', { 'aria-label': `Удалить плановый подход ${i + 1}` }));
       }));
+      if (addTarget) addTarget.disabled = targets.length >= LOGBOOK_LIMITS.sets;
     };
+    addTarget = button('+ Плановый подход', () => { if (targets.length >= LOGBOOK_LIMITS.sets) { showNotice('В упражнении может быть не больше 100 подходов'); return; } targets.push({ reps: null, kg: null }); renderTargets(); }, 'button secondary');
     renderTargets();
-    const content = el('div', { class: 'program-dialog' }, field('Название упражнения', name), field('Как учитывать вес', mode), el('p', { class: 'muted' }, 'Цели следующих тренировок. Прошлые записи и текущая тренировка сохранятся.'), rows, button('+ Плановый подход', () => { if (targets.length >= LOGBOOK_LIMITS.sets) { showNotice('В упражнении может быть не больше 100 подходов'); return; } targets.push({ reps: null, kg: null }); renderTargets(); }, 'button secondary', { disabled: targets.length >= LOGBOOK_LIMITS.sets }));
+    const content = el('div', { class: 'program-dialog' }, field('Название упражнения', name), field('Как учитывать вес', mode), el('p', { class: 'muted' }, 'Цели следующих тренировок. Прошлые записи и текущая тренировка сохранятся.'), rows, addTarget);
     showDialog('Упражнение программы', content, 'Сохранить программу', (_, dialog) => {
       if (!name.value.trim()) { name.setCustomValidity('Введите название'); name.reportValidity(); return; }
       if (targets.some(t => t.repsMax !== undefined && t.repsMax !== null && (t.reps === null || t.repsMax < t.reps))) { showNotice('Верхняя граница повторений должна быть не меньше нижней'); return; }

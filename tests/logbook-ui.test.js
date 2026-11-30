@@ -1,6 +1,8 @@
+import { createPersonalProgram } from '../src/personal-program.js';
+import { editLogbook } from '../src/logbook.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { draftInputPatch, suggestedWeight, draftCounts, resultLabel, workoutDate } from '../src/logbook-ui.js';
+import { createLogbookUI, draftInputPatch, suggestedWeight, draftCounts, resultLabel, workoutDate } from '../src/logbook-ui.js';
 
 const set = (actual = {}, suggestion = 22.5) => ({ plan: { kg: 20, reps: 15 }, suggestedKg: suggestion, actual: { reps: null, kg: null, rpe: null, ...actual } });
 
@@ -31,6 +33,7 @@ test('previous result text keeps assistance, added weight, unknown kg and unknow
   assert.equal(workoutDate({ finishedAt: null }), 'Дата неизвестна · архив');
 });
 
+
 test('partially recorded reps never restore a suggested weight after serialization', () => {
   for (const reps of [12, 0]) {
     const partial = JSON.parse(JSON.stringify(set({ reps, kg: null })));
@@ -39,4 +42,44 @@ test('partially recorded reps never restore a suggested weight after serializati
   }
   assert.equal(suggestedWeight(set()), 22.5);
   assert.equal(suggestedWeight(set({ reps: 12, kg: 0 })), 0);
+});
+
+// The dialog is rendered through the real UI factory; a small DOM adapter keeps
+// this regression independent of a browser install and exercises live callbacks.
+test('program dialog updates the add button at 99/100 rows in both directions and keeps its limit guard', () => {
+  const diary = editLogbook(createPersonalProgram(), book => {
+    book.templates[0].exercises[0].targets = Array.from({ length: 100 }, () => ({ reps: 10, kg: 20 }));
+  });
+  const node = (tag, attrs = {}, ...children) => ({
+    tag, attrs, children: children.flat(Infinity), disabled: Boolean(attrs.disabled), value: attrs.value,
+    addEventListener() {}, append(...next) { this.children.push(...next); }, replaceChildren(...next) { this.children = next; }
+  });
+  const find = (tree, predicate) => {
+    if (!tree || typeof tree !== 'object') return undefined;
+    return predicate(tree) ? tree : tree.children?.map(child => find(child, predicate)).find(Boolean);
+  };
+  const notices = []; let dialog;
+  const ui = createLogbookUI({
+    getDiary: () => diary, commit() { throw new Error('Unsaved dialog must not edit the diary'); }, el: node,
+    button: (label, onclick, className, attrs = {}) => node('button', { ...attrs, class: className, onclick }, label),
+    field: (label, input) => node('label', {}, label, input), heading: title => node('h1', {}, title),
+    showDialog: (title, content) => { dialog = content; }, showNotice: message => notices.push(message),
+    confirmAction() {}, nameDialog() {}, changeView() {}, render() {}
+  });
+  const program = ui.renderProgram();
+  find(program, n => n.tag === 'button' && n.children[0] === 'Изменить').attrs.onclick();
+  const add = find(dialog, n => n.tag === 'button' && n.children[0] === '+ Плановый подход');
+  const rows = find(dialog, n => n.attrs.class === 'target-rows');
+  assert.equal(add.disabled, true);
+  assert.equal(rows.children.length, 100);
+  find(rows, n => n.attrs['aria-label'] === 'Удалить плановый подход 1').attrs.onclick();
+  assert.equal(rows.children.length, 99);
+  assert.equal(add.disabled, false);
+  add.attrs.onclick();
+  assert.equal(rows.children.length, 100);
+  assert.equal(add.disabled, true);
+  add.attrs.onclick();
+  assert.equal(rows.children.length, 100);
+  assert.equal(notices.length, 1);
+  assert.equal(diary.logbook.templates[0].exercises[0].targets.length, 100);
 });
